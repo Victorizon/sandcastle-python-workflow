@@ -31,6 +31,7 @@ flowchart LR
     n_sandcastle_prior_art_ts[".sandcastle/prior-art.ts"]
     n_sandcastle_rate_ts[".sandcastle/rate.ts"]
     n_sandcastle_resilience_ts[".sandcastle/resilience.ts"]
+    n_sandcastle_review_loop_ts[".sandcastle/review-loop.ts"]
     n_sandcastle_run_history_ts[".sandcastle/run-history.ts"]
     n_sandcastle_run_ts[".sandcastle/run.ts"]
     n_sandcastle_slice_container_ts[".sandcastle/slice-container.ts"]
@@ -208,6 +209,12 @@ flowchart LR
   n_sandcastle_rate_ts --> n_sandcastle_resilience_ts
   n_sandcastle_rate_ts --> n_sandcastle_run_history_ts
   n_sandcastle_rate_ts -.-> n_state_sandcastle_logs
+  n_sandcastle_review_loop_ts --> n_sandcastle_dashboard_ts
+  n_sandcastle_review_loop_ts --> n_sandcastle_drift_watchdog_ts
+  n_sandcastle_review_loop_ts --> n_sandcastle_fix_prompt_md
+  n_sandcastle_review_loop_ts --> n_sandcastle_pow_verifier_ts
+  n_sandcastle_review_loop_ts --> n_sandcastle_slice_container_ts
+  n_sandcastle_review_loop_ts --> n_sandcastle_slice_runner_ts
   n_sandcastle_review_prompt_md --> n_scripts_adr_miner_py
   n_sandcastle_review_prompt_md --> n_scripts_adversarial_scan_py
   n_sandcastle_review_prompt_md --> n_scripts_check_py
@@ -240,6 +247,7 @@ flowchart LR
   n_sandcastle_slice_runner_ts --> n_sandcastle_implement_prompt_md
   n_sandcastle_slice_runner_ts --> n_sandcastle_pow_verifier_ts
   n_sandcastle_slice_runner_ts --> n_sandcastle_preflight_ts
+  n_sandcastle_slice_runner_ts --> n_sandcastle_review_loop_ts
   n_sandcastle_slice_runner_ts --> n_sandcastle_review_prompt_md
   n_sandcastle_slice_runner_ts --> n_sandcastle_slice_container_ts
   n_sandcastle_slice_runner_ts --> n_scripts_adversarial_scan_py
@@ -343,9 +351,9 @@ flowchart LR
 | `.sandcastle/agent-factory.ts` | 10 | `.sandcastle/bakeoff.ts`, `.sandcastle/goal.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/nightly-arch.ts`, `.sandcastle/pow-verifier.ts` (+5 more) |
 | `scripts/ratchet.py` | 10 | `.github/workflows/ratchet-shrink.yml`, `.pre-commit-config.yaml`, `.sandcastle/coach.ts`, `.sandcastle/nightly-arch-prompt.md`, `.sandcastle/nightly-arch.ts` (+5 more) |
 | `scripts/test_guard.py` | 10 | `.github/workflows/ratchet-shrink.yml`, `.sandcastle/e2e-synthetic.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/nightly-arch-prompt.md`, `.sandcastle/nightly-arch.ts` (+5 more) |
+| `.sandcastle/dashboard.ts` | 8 | `.sandcastle/bakeoff.ts`, `.sandcastle/e2e-synthetic.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/review-loop.ts`, `.sandcastle/run-history.ts` (+3 more) |
 | `scripts/adversarial_scan.py` | 8 | `.github/workflows/ci.yml`, `.sandcastle/coach.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/review-prompt.md`, `.sandcastle/slice-runner.ts` (+3 more) |
 | `scripts/coverage-baseline.json` | 8 | `.sandcastle/nightly-arch-prompt.md`, `.sandcastle/nightly-arch.ts`, `.sandcastle/tune-prompt.md`, `.sandcastle/tuner.ts`, `scripts/arch_map.py` (+3 more) |
-| `.sandcastle/dashboard.ts` | 7 | `.sandcastle/bakeoff.ts`, `.sandcastle/e2e-synthetic.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/run-history.ts`, `.sandcastle/run.ts` (+2 more) |
+| `.sandcastle/drift-watchdog.ts` | 7 | `.sandcastle/bakeoff.ts`, `.sandcastle/e2e-synthetic.ts`, `.sandcastle/nightly-arch.ts`, `.sandcastle/review-loop.ts`, `.sandcastle/run.ts` (+2 more) |
 | `.sandcastle/preflight.ts` | 7 | `.sandcastle/bakeoff.ts`, `.sandcastle/goal.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/nightly-arch.ts`, `.sandcastle/run.ts` (+2 more) |
 | `.sandcastle/confidence.ts` | 6 | `.sandcastle/coach.ts`, `.sandcastle/goal.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/rate.ts`, `.sandcastle/trust.ts` (+1 more) |
-| `.sandcastle/drift-watchdog.ts` | 6 | `.sandcastle/bakeoff.ts`, `.sandcastle/e2e-synthetic.ts`, `.sandcastle/nightly-arch.ts`, `.sandcastle/run.ts`, `.sandcastle/slice-container.ts` (+1 more) |

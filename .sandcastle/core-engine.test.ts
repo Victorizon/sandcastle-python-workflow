@@ -8,7 +8,7 @@ import { type PhaseSpan, RunTracer } from "./diagnostics.js";
 import { type MergeGateOps, mergeAndVerifyBatch } from "./merge-gate.js";
 import { assessTicketSizeRisk } from "./preflight.js";
 import { type PlannedTicket, type SliceRuntimeContext, parseVerdict } from "./slice-container.js";
-import { type SliceRunnerOps, processTicket } from "./slice-runner.js";
+import { type SliceRunnerOps, hasReviewProgress, processTicket } from "./slice-runner.js";
 
 function makeTempContext(): { ctx: SliceRuntimeContext; cleanup: () => void; readSpans: () => PhaseSpan[] } {
   const dir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-core-test-"));
@@ -380,5 +380,114 @@ test("processTicket pre-splits oversized depth-0 ticket BEFORE booting Builder c
     assert.equal(builderCalls, 0);
   } finally {
     cleanup();
+  }
+});
+
+test("Issue #42: narrowing blockers earn 1 final 3rd review round; unchanged blockers stop at 2 with structured stopReason", async () => {
+  assert.equal(hasReviewProgress(["A", "B"], ["B"]), true);
+  assert.equal(hasReviewProgress(["A", "B"], ["A", "B"]), false);
+
+  // 1. Narrowing blockers -> granted round 3 -> approved!
+  const run1 = makeTempContext();
+  try {
+    let rounds = 0;
+    const verdicts = [
+      '<verdict>{"approved":false,"severity":"blocking","summary":"2 gaps","blockingIssues":["Missing null check","Missing replay test"]}</verdict>',
+      '<verdict>{"approved":false,"severity":"blocking","summary":"1 gap left","blockingIssues":["Missing replay test"]}</verdict>',
+      APPROVE_VERDICT,
+    ];
+    const ops: SliceRunnerOps = {
+      runWatched: async () => ({ ok: true, decomposed: false }),
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async () => ({ reviewStdout: verdicts[rounds++]!, postCheckExit: 0, postCheckOut: "" }),
+      isAhead: () => true,
+      escalate: () => {
+        throw new Error("Should approve on bonus round 3");
+      },
+    };
+    const res = await processTicket(TICKET_A, 1, run1.ctx, ops);
+    assert.deepEqual(res, { approved: true, decomposed: false });
+    assert.equal(rounds, 3);
+  } finally {
+    run1.cleanup();
+  }
+
+  // 2. Unchanged blockers -> stop after 2 completed rounds with stopReason = review_limit_reached
+  const run2 = makeTempContext();
+  try {
+    let rounds = 0;
+    let capturedStopReason: string | undefined;
+    const ops: SliceRunnerOps = {
+      runWatched: async () => ({ ok: true, decomposed: false }),
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async () => {
+        rounds += 1;
+        return { reviewStdout: REJECT_VERDICT, postCheckExit: 0, postCheckOut: "" };
+      },
+      isAhead: () => true,
+      escalate: (_id, _reason, _dash, _py, meta) => {
+        capturedStopReason = meta?.stopReason;
+      },
+    };
+    const res = await processTicket(TICKET_B, 1, run2.ctx, ops);
+    assert.deepEqual(res, { approved: false, decomposed: false });
+    assert.equal(rounds, 2);
+    assert.equal(capturedStopReason, "review_limit_reached");
+  } finally {
+    run2.cleanup();
+  }
+});
+
+test("Issue #42: Reviewer infrastructure error retries once without consuming review round, and escalates as infrastructure_error if persistent", async () => {
+  // 1. Transient Docker session-export failure on attempt 1 -> retries and approves without losing a review round
+  const run1 = makeTempContext();
+  try {
+    let calls = 0;
+    const ops: SliceRunnerOps = {
+      runWatched: async () => ({ ok: true, decomposed: false }),
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("Docker cp failed exporting Codex session log");
+        return { reviewStdout: APPROVE_VERDICT, postCheckExit: 0, postCheckOut: "" };
+      },
+      isAhead: () => true,
+      escalate: () => {
+        throw new Error("Should recover on bounded infra retry");
+      },
+    };
+    const res = await processTicket(TICKET_A, 1, run1.ctx, ops);
+    assert.deepEqual(res, { approved: true, decomposed: false });
+    assert.equal(calls, 2);
+  } finally {
+    run1.cleanup();
+  }
+
+  // 2. Persistent infra failure -> escalates with stopReason = infrastructure_error (not review_limit_reached)
+  const run2 = makeTempContext();
+  try {
+    let capturedMeta: { stopReason?: string; lastPhase?: string; branch?: string } | undefined;
+    const ops: SliceRunnerOps = {
+      runWatched: async () => ({ ok: true, decomposed: false }),
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async () => {
+        throw new Error("Docker Desktop WSL session log copy failed");
+      },
+      isAhead: () => true,
+      escalate: (_id, _reason, _dash, _py, meta) => {
+        capturedMeta = meta;
+      },
+    };
+    const res = await processTicket(TICKET_B, 1, run2.ctx, ops);
+    assert.deepEqual(res, { approved: false, decomposed: false });
+    assert.equal(capturedMeta?.stopReason, "infrastructure_error");
+    assert.equal(capturedMeta?.lastPhase, "review");
+    assert.equal(capturedMeta?.branch, "sandcastle/slice-2");
+  } finally {
+    run2.cleanup();
   }
 });

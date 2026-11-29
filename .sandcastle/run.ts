@@ -180,7 +180,12 @@ async function main(): Promise<void> {
         if (outcome.status === "rejected" && tickets[idx]) {
           const reason = outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
           console.error(`  [CRASH] Worker failed for ${tickets[idx].id}: ${reason}`);
-          escalateTicketToHuman(tickets[idx].id, `Worker crashed unexpectedly: ${reason}`, dashboard, PYTHON_BIN);
+          escalateTicketToHuman(tickets[idx].id, `Worker crashed unexpectedly: ${reason}`, dashboard, PYTHON_BIN, {
+            stopReason: "infrastructure_error",
+            lastPhase: "worker",
+            branch: tickets[idx].branch,
+            nextAction: "Inspect container/Docker error and re-run Factory from saved branch if present.",
+          });
         }
       });
 

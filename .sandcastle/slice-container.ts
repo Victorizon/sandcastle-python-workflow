@@ -8,7 +8,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import { Output } from "@ai-hero/sandcastle";
 import { z } from "zod";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
-import { type PMDashboard, summarizeAgentEventForPm } from "./dashboard.js";
+import { type PMDashboard, STOP_REASON_LABELS, type StopReason, summarizeAgentEventForPm } from "./dashboard.js";
 import type { RunTracer } from "./diagnostics.js";
 import { DriftDetectedError, DriftWatchdog, parseGitNumstat } from "./drift-watchdog.js";
 import { commitScratchState } from "./preflight.js";
@@ -70,24 +70,64 @@ export function isAheadOfHead(branch: string): boolean {
   }
 }
 
+export interface EscalationMeta {
+  readonly stopReason?: StopReason;
+  readonly lastPhase?: string;
+  readonly branch?: string;
+  readonly savedCheckpoint?: string;
+  readonly nextAction?: string;
+}
+
+export function getBranchCheckpoint(branch: string): string | undefined {
+  try {
+    const count = Number(
+      execFileSync("git", ["rev-list", "--count", `HEAD..${branch}`], { encoding: "utf8" }).trim(),
+    );
+    if (count <= 0) return undefined;
+    const sha = execFileSync("git", ["rev-parse", "--short", branch], { encoding: "utf8" }).trim();
+    return sha ? `${branch}@${sha}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function escalateTicketToHuman(
   ticketId: string,
   reason: string,
   dashboard: PMDashboard,
   pythonBin: string,
+  meta?: EscalationMeta,
 ): void {
+  const stopReason = meta?.stopReason;
+  const stopBadge = stopReason ? STOP_REASON_LABELS[stopReason] : undefined;
+  const savedCheckpoint =
+    meta?.savedCheckpoint ?? (meta?.branch ? getBranchCheckpoint(meta.branch) : undefined);
+  const handoffParts = [
+    stopBadge ? `[${stopBadge}]` : null,
+    meta?.lastPhase ? `Phase: ${meta.lastPhase}` : null,
+    savedCheckpoint ? `Checkpoint: ${savedCheckpoint}` : null,
+    reason,
+    meta?.nextAction ? `Next action: ${meta.nextAction}` : null,
+  ].filter(Boolean);
+  const fullReason = handoffParts.join(" | ");
+
   dashboard.upsertSlice(ticketId, {
     stage: "needs_human",
-    pmSummary: `Escalated to human review: ${reason}`,
+    stopReason,
+    stopBadge,
+    lastPhase: meta?.lastPhase,
+    savedCheckpoint,
+    nextAction: meta?.nextAction,
+    pmSummary: stopBadge ? `${stopBadge}: ${reason}` : `Escalated to human review: ${reason}`,
   });
   dashboard.addEvent({
     sliceId: ticketId,
     level: "error",
-    headline: "Escalated slice to human attention",
-    detail: reason,
+    headline: stopBadge ? `Stopped slice (${stopBadge})` : "Escalated slice to human attention",
+    detail: fullReason,
   });
   try {
-    execFileSync(pythonBin, ["scripts/local_tracker.py", "comment", ticketId, "--body", reason], {
+    execFileSync(pythonBin, ["scripts/local_tracker.py", "comment", ticketId, "--body", fullReason], {
       stdio: "inherit",
     });
     execFileSync(pythonBin, ["scripts/local_tracker.py", "set-status", ticketId, "ready-for-human"], {
@@ -131,6 +171,12 @@ export async function handleDriftRemediation(
       `Drift Watchdog stopped ticket (${drift.message}). Already at split depth ${ticket.splitDepth}/${MAX_AUTO_SPLITS}.`,
       ctx.dashboard,
       ctx.pythonBin,
+      {
+        stopReason: "watchdog_limit_reached",
+        lastPhase: "decompose",
+        branch: ticket.branch,
+        nextAction: "Split ticket manually or adjust scope before re-running Factory.",
+      },
     );
     ctx.tracer.recordSpan({
       cycle,
