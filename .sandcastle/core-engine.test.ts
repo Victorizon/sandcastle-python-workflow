@@ -6,6 +6,7 @@ import test from "node:test";
 import { PMDashboard } from "./dashboard.js";
 import { type PhaseSpan, RunTracer } from "./diagnostics.js";
 import { type MergeGateOps, mergeAndVerifyBatch } from "./merge-gate.js";
+import { assessTicketSizeRisk } from "./preflight.js";
 import { type PlannedTicket, type SliceRuntimeContext, parseVerdict } from "./slice-container.js";
 import { type SliceRunnerOps, processTicket } from "./slice-runner.js";
 
@@ -310,6 +311,73 @@ test("Issue #39: Reviewer finding is marked fixed only after subsequent Reviewer
     const reviewChallenges = (slice?.challenges ?? []).filter((c) => c.source === "reviewer");
     assert.equal(reviewChallenges.length, 1);
     assert.equal(reviewChallenges[0]?.outcome, "fixed");
+  } finally {
+    cleanup();
+  }
+});
+
+test("assessTicketSizeRisk passes right-sized slices and flags oversized tickets upfront", () => {
+  const rightSized = [
+    "# Harden parser edge cases",
+    "Update `src/parser.py` and `tests/test_parser.py`.",
+    "## Acceptance Criteria",
+    "- Empty input fails closed",
+    "- Malformed JSON raises structured error",
+    "- `python scripts/check.py` passes",
+  ].join("\n");
+  const ok = assessTicketSizeRisk(rightSized);
+  assert.equal(ok.oversized, false);
+  assert.equal(ok.criteriaCount, 3);
+  assert.equal(ok.fileRefCount, 3);
+
+  const bloated = [
+    "# Rewrite entire platform",
+    "Touch `src/a.py`, `src/b.py`, `src/c.py`, `src/d.py`, `src/e.py`.",
+    "## Acceptance Criteria",
+    "- Criterion 1",
+    "- Criterion 2",
+    "- Criterion 3",
+    "- Criterion 4",
+    "- Criterion 5",
+    "- Criterion 6",
+  ].join("\n");
+  const bad = assessTicketSizeRisk(bloated);
+  assert.equal(bad.oversized, true);
+  assert.equal(bad.reasons.length, 2);
+});
+
+test("processTicket pre-splits oversized depth-0 ticket BEFORE booting Builder container", async () => {
+  const { ctx, cleanup } = makeTempContext();
+  try {
+    let builderCalls = 0;
+    let preSplitCalls = 0;
+    const ops: SliceRunnerOps = {
+      inspectTicketSize: () => ({
+        oversized: true,
+        criteriaCount: 8,
+        fileRefCount: 6,
+        nonEmptyLines: 90,
+        reasons: ["8 acceptance criteria exceeds upfront limit of 5"],
+      }),
+      preSplit: async () => {
+        preSplitCalls += 1;
+        return true;
+      },
+      runWatched: async () => {
+        builderCalls += 1;
+        return { ok: true, decomposed: false };
+      },
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async () => ({ reviewStdout: APPROVE_VERDICT, postCheckExit: 0, postCheckOut: "" }),
+      isAhead: () => true,
+      escalate: () => {},
+    };
+
+    const res = await processTicket({ ...TICKET_A, splitDepth: 0 }, 1, ctx, ops);
+    assert.deepEqual(res, { approved: false, decomposed: true });
+    assert.equal(preSplitCalls, 1);
+    assert.equal(builderCalls, 0);
   } finally {
     cleanup();
   }

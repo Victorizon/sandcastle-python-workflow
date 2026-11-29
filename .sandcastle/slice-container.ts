@@ -110,7 +110,7 @@ export function parseVerdict(stdout: string): z.infer<typeof VerdictSchema> | nu
   }
 }
 
-async function handleDriftRemediation(
+export async function handleDriftRemediation(
   ticket: PlannedTicket,
   drift: DriftDetectedError,
   partialDiffStat: string,

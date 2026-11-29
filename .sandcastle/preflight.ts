@@ -27,6 +27,72 @@ export interface PlannedTicketCandidate {
   readonly splitDepth: number;
 }
 
+export interface TicketSizeAssessment {
+  readonly oversized: boolean;
+  readonly criteriaCount: number;
+  readonly fileRefCount: number;
+  readonly nonEmptyLines: number;
+  readonly reasons: readonly string[];
+}
+
+/**
+ * Deterministic, zero-token upfront ticket-sizing check run BEFORE booting a Builder container.
+ * Catches obviously oversized tickets (too many acceptance criteria, too many target files, or
+ * huge prose specs) so the Decomposer splits them in ~15s instead of burning a doomed Builder run.
+ */
+export function assessTicketSizeRisk(
+  ticketMarkdown: string,
+  limits: {
+    readonly maxCriteria?: number;
+    readonly maxFileRefs?: number;
+    readonly maxLines?: number;
+  } = {},
+): TicketSizeAssessment {
+  const maxCriteria = limits.maxCriteria ?? 5;
+  const maxFileRefs = limits.maxFileRefs ?? 4;
+  const maxLines = limits.maxLines ?? 120;
+
+  const lines = ticketMarkdown.split(/\r?\n/u);
+  const nonEmptyLines = lines.filter((l) => l.trim().length > 0).length;
+
+  let inCriteria = false;
+  let criteriaCount = 0;
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^#{1,4}\s+acceptance criteria\b/iu.test(trimmed)) {
+      inCriteria = true;
+      continue;
+    }
+    if (inCriteria && /^#{1,4}\s+/u.test(trimmed)) {
+      inCriteria = false;
+      continue;
+    }
+    if (inCriteria && /^(?:[-*]|\d+\.)\s+\S/u.test(trimmed)) {
+      criteriaCount += 1;
+    }
+  }
+
+  const fileMatches = ticketMarkdown.match(
+    /\b(?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.(?:py|ts|tsx|js|ipynb|yml|yaml|json)\b/gu,
+  );
+  const distinctFiles = new Set(
+    (fileMatches ?? []).filter((f) => !f.startsWith(".scratch/") && !f.startsWith("docs/")),
+  );
+  const fileRefCount = distinctFiles.size;
+
+  const reasons: string[] = [];
+  if (criteriaCount > maxCriteria) {
+    reasons.push(`${criteriaCount} acceptance criteria exceeds upfront limit of ${maxCriteria}`);
+  }
+  if (fileRefCount > maxFileRefs) {
+    reasons.push(`${fileRefCount} target files referenced exceeds upfront limit of ${maxFileRefs}`);
+  }
+  if (nonEmptyLines > maxLines) {
+    reasons.push(`${nonEmptyLines} non-empty ticket lines exceeds upfront limit of ${maxLines}`);
+  }
+  return { oversized: reasons.length > 0, criteriaCount, fileRefCount, nonEmptyLines, reasons };
+}
+
 export const REPO_MUTATION_LOCK = ".run.lock";
 
 /**

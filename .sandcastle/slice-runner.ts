@@ -3,15 +3,19 @@
  * Phase A (Builder), Phase B (Zero-trust Verifier + Fixer), Phase C (PoW + Adversarial Reviewer).
  */
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { parseCheckMetrics } from "./dashboard.js";
+import { DriftDetectedError } from "./drift-watchdog.js";
 import { type PowVerdict, formatPowEvidenceForReviewer, runSliceProofOfWork } from "./pow-verifier.js";
+import { type TicketSizeAssessment, assessTicketSizeRisk } from "./preflight.js";
 import {
   type PlannedTicket,
   type SliceRuntimeContext,
   escalateTicketToHuman,
+  handleDriftRemediation,
   isAheadOfHead,
   parseVerdict,
   runWatchedContainer,
@@ -21,6 +25,13 @@ const MAX_VERIFY_RETRIES = 2;
 const MAX_REVIEW_ROUNDS = 2;
 
 export interface SliceRunnerOps {
+  readonly inspectTicketSize?: (ticket: PlannedTicket, pythonBin: string) => TicketSizeAssessment;
+  readonly preSplit?: (
+    ticket: PlannedTicket,
+    reasons: readonly string[],
+    cycle: number,
+    ctx: SliceRuntimeContext,
+  ) => Promise<boolean>;
   readonly runWatched: typeof runWatchedContainer;
   readonly runVerify: (branch: string, imageName: string) => Promise<{
     readonly guardExit: number;
@@ -44,6 +55,25 @@ export interface SliceRunnerOps {
 }
 
 const DEFAULT_SLICE_OPS: SliceRunnerOps = {
+  inspectTicketSize: (ticket, pythonBin) => {
+    try {
+      const md = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticket.id], {
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      return assessTicketSizeRisk(md);
+    } catch {
+      return { oversized: false, criteriaCount: 0, fileRefCount: 0, nonEmptyLines: 0, reasons: [] };
+    }
+  },
+  preSplit: (ticket, reasons, cycle, ctx) =>
+    handleDriftRemediation(
+      ticket,
+      new DriftDetectedError("diff_size_explosion", `Pre-flight sizing gate: ${reasons.join("; ")}`),
+      "(pre-flight split before Builder started)",
+      cycle,
+      ctx,
+    ),
   runWatched: runWatchedContainer,
   runVerify: async (branch, imageName) => {
     await using verifySandbox = await sandcastle.createSandbox({
@@ -109,8 +139,17 @@ export async function processTicket(
     branch: ticket.branch,
     splitDepth: ticket.splitDepth,
     stage: "implementing",
-    pmSummary: "Booting isolated Builder container & starting TDD implementation...",
+    pmSummary: "Checking slice size & booting isolated Builder container...",
   });
+
+  // Pre-flight sizing gate: split obviously oversized depth-0 tickets BEFORE burning a Builder run
+  if (ticket.splitDepth === 0 && ops.inspectTicketSize && ops.preSplit) {
+    const sizeCheck = ops.inspectTicketSize(ticket, ctx.pythonBin);
+    if (sizeCheck.oversized) {
+      const decomposed = await ops.preSplit(ticket, sizeCheck.reasons, cycle, ctx);
+      return { approved: false, decomposed };
+    }
+  }
 
   // Phase A: Isolated Builder container
   const buildRes = await ops.runWatched({
