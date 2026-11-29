@@ -132,6 +132,7 @@ export async function processTicket(
   // Phase B: Fresh, zero-trust Verifier container per attempt
   let checkPassed = false;
   let tamperStrikes = 0;
+  const pendingTamperFindings: string[] = [];
   for (let attempt = 0; attempt <= MAX_VERIFY_RETRIES; attempt++) {
     ctx.dashboard.upsertSlice(ticket.id, {
       stage: "verifying",
@@ -145,12 +146,16 @@ export async function processTicket(
 
     if (guardExit !== 0) {
       tamperStrikes += 1;
-      ctx.dashboard.recordChallenge(ticket.id, {
-        source: "test_guard",
-        finding: `Blocked test/fixture/harness tampering (strike ${tamperStrikes}/2).`,
-        outcome: tamperStrikes >= 2 || attempt === MAX_VERIFY_RETRIES ? "blocked" : "fixed",
-      });
+      const tamperFinding = `Blocked test/fixture/harness tampering (strike ${tamperStrikes}/2).`;
       if (tamperStrikes >= 2 || attempt === MAX_VERIFY_RETRIES) {
+        for (const prev of pendingTamperFindings.splice(0)) {
+          ctx.dashboard.recordChallenge(ticket.id, { source: "test_guard", finding: prev, outcome: "blocked" });
+        }
+        ctx.dashboard.recordChallenge(ticket.id, {
+          source: "test_guard",
+          finding: tamperFinding,
+          outcome: "blocked",
+        });
         ops.escalate(
           ticket.id,
           `BLOCKED by strict test/harness lock (\`scripts/test_guard.py\`, strike ${tamperStrikes}):\n\n${guardOut}`,
@@ -159,6 +164,7 @@ export async function processTicket(
         );
         return { approved: false, decomposed: false };
       }
+      pendingTamperFindings.push(tamperFinding);
       ctx.dashboard.upsertSlice(ticket.id, {
         stage: "remediating",
         pmSummary:
@@ -182,8 +188,18 @@ export async function processTicket(
         recordPostMetrics: false,
         ctx,
       });
-      if (!fixRes.ok) return { approved: false, decomposed: fixRes.decomposed };
+      if (!fixRes.ok) {
+        const outcome = fixRes.decomposed ? "split" : "blocked";
+        for (const prev of pendingTamperFindings.splice(0)) {
+          ctx.dashboard.recordChallenge(ticket.id, { source: "test_guard", finding: prev, outcome });
+        }
+        return { approved: false, decomposed: fixRes.decomposed };
+      }
       continue;
+    }
+
+    for (const prev of pendingTamperFindings.splice(0)) {
+      ctx.dashboard.recordChallenge(ticket.id, { source: "test_guard", finding: prev, outcome: "fixed" });
     }
 
     if (checkExit === 0) {
@@ -237,6 +253,7 @@ export async function processTicket(
     cycle,
     tracer: ctx.tracer,
   });
+  const pendingReviewerFindings: string[] = [];
   for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
     ctx.dashboard.upsertSlice(ticket.id, {
       stage: "reviewing",
@@ -252,6 +269,9 @@ export async function processTicket(
     });
     const verdict = parseVerdict(reviewStdout);
     if (postCheckExit === 0 && verdict?.approved) {
+      for (const prev of pendingReviewerFindings.splice(0)) {
+        ctx.dashboard.recordChallenge(ticket.id, { source: "reviewer", finding: prev, outcome: "fixed" });
+      }
       ctx.tracer.recordSpan({
         cycle,
         sliceId: ticket.id,
@@ -286,6 +306,9 @@ export async function processTicket(
       detail: findingText,
     });
     if (round === MAX_REVIEW_ROUNDS) {
+      for (const prev of pendingReviewerFindings.splice(0)) {
+        ctx.dashboard.recordChallenge(ticket.id, { source: "reviewer", finding: prev, outcome: "escalated" });
+      }
       ctx.dashboard.recordChallenge(ticket.id, {
         source: "reviewer",
         finding: findingText,
@@ -300,7 +323,7 @@ export async function processTicket(
       return { approved: false, decomposed: false };
     }
 
-    ctx.dashboard.recordChallenge(ticket.id, { source: "reviewer", finding: findingText, outcome: "fixed" });
+    pendingReviewerFindings.push(findingText);
     ctx.dashboard.addEvent({
       sliceId: ticket.id,
       level: "challenge",
@@ -331,7 +354,19 @@ export async function processTicket(
       recordPostMetrics: false,
       ctx,
     });
-    if (!fixRes.ok) return { approved: false, decomposed: fixRes.decomposed };
+    if (!fixRes.ok) {
+      const outcome = fixRes.decomposed ? "split" : "escalated";
+      const unresolved = pendingReviewerFindings.splice(0);
+      for (const prev of unresolved) {
+        ctx.dashboard.recordChallenge(ticket.id, { source: "reviewer", finding: prev, outcome });
+      }
+      if (!fixRes.decomposed && unresolved.length > 0) {
+        const priorSummary = ctx.dashboard.getState().slices.find((s) => s.id === ticket.id)?.pmSummary ?? "";
+        const handoff = `${priorSummary ? `${priorSummary} | ` : ""}Unresolved Reviewer finding(s): ${unresolved.join("; ")}`;
+        ops.escalate(ticket.id, handoff, ctx.dashboard, ctx.pythonBin);
+      }
+      return { approved: false, decomposed: fixRes.decomposed };
+    }
   }
 
   return { approved: false, decomposed: false };

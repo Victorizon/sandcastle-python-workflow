@@ -239,3 +239,78 @@ test("mergeAndVerifyBatch rolls back atomically on Merger crash, host gate failu
     cleanup();
   }
 });
+
+test("Issue #39: aborted Fixer leaves Reviewer finding unresolved (escalated, never fixed) and retains it in handoff", async () => {
+  const { ctx, cleanup } = makeTempContext();
+  try {
+    const escalations: Array<{ id: string; reason: string }> = [];
+    const ops: SliceRunnerOps = {
+      runWatched: async (p) => {
+        if (p.phase === "fix") {
+          ctx.dashboard.upsertSlice(p.ticket.id, {
+            stage: "needs_human",
+            pmSummary: "Escalated to human review: Drift Watchdog tool-call cap hit",
+          });
+          return { ok: false, decomposed: false };
+        }
+        return { ok: true, decomposed: false };
+      },
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async () => ({ reviewStdout: REJECT_VERDICT, postCheckExit: 0, postCheckOut: "" }),
+      isAhead: () => true,
+      escalate: (id, reason, dash) => {
+        escalations.push({ id, reason });
+        dash.upsertSlice(id, { stage: "needs_human", pmSummary: reason });
+      },
+    };
+
+    const res = await processTicket({ ...TICKET_A, splitDepth: 1 }, 1, ctx, ops);
+    assert.deepEqual(res, { approved: false, decomposed: false });
+
+    const slice = ctx.dashboard.getState().slices.find((s) => s.id === "SLICE-1");
+    assert.equal(slice?.stage, "needs_human");
+    const reviewChallenges = (slice?.challenges ?? []).filter((c) => c.source === "reviewer");
+    assert.equal(reviewChallenges.length, 1);
+    assert.equal(reviewChallenges[0]?.outcome, "escalated");
+    assert.match(reviewChallenges[0]!.finding, /Empty input crashes parser/u);
+    assert.equal(escalations.length, 1);
+    assert.match(escalations[0]!.reason, /Drift Watchdog tool-call cap hit/u);
+    assert.match(escalations[0]!.reason, /Empty input crashes parser/u);
+  } finally {
+    cleanup();
+  }
+});
+
+test("Issue #39: Reviewer finding is marked fixed only after subsequent Reviewer round approves", async () => {
+  const { ctx, cleanup } = makeTempContext();
+  try {
+    let reviewCalls = 0;
+    const ops: SliceRunnerOps = {
+      runWatched: async () => ({ ok: true, decomposed: false }),
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async () => {
+        reviewCalls += 1;
+        return {
+          reviewStdout: reviewCalls === 1 ? REJECT_VERDICT : APPROVE_VERDICT,
+          postCheckExit: 0,
+          postCheckOut: "",
+        };
+      },
+      isAhead: () => true,
+      escalate: () => {
+        throw new Error("Should not escalate when round 2 approves");
+      },
+    };
+
+    const res = await processTicket(TICKET_A, 1, ctx, ops);
+    assert.deepEqual(res, { approved: true, decomposed: false });
+    const slice = ctx.dashboard.getState().slices.find((s) => s.id === "SLICE-1");
+    const reviewChallenges = (slice?.challenges ?? []).filter((c) => c.source === "reviewer");
+    assert.equal(reviewChallenges.length, 1);
+    assert.equal(reviewChallenges[0]?.outcome, "fixed");
+  } finally {
+    cleanup();
+  }
+});
