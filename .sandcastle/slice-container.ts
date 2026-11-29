@@ -10,12 +10,19 @@ import { z } from "zod";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { type PMDashboard, STOP_REASON_LABELS, type StopReason, summarizeAgentEventForPm } from "./dashboard.js";
 import type { RunTracer } from "./diagnostics.js";
-import { DriftDetectedError, DriftWatchdog, parseGitNumstat } from "./drift-watchdog.js";
+import { DriftDetectedError, type DriftKind, DriftWatchdog, parseGitNumstat } from "./drift-watchdog.js";
 import { commitScratchState } from "./preflight.js";
 import { withTransientRetry } from "./resilience.js";
 
 const MAX_IMPLEMENT_ITERATIONS = 4;
-const MAX_AUTO_SPLITS = 1;
+const MAX_DEFAULT_AUTO_SPLITS = 1;
+const MAX_SIZE_AUTO_SPLITS = 2;
+
+export function getMaxAutoSplits(kind: DriftKind): number {
+  return kind === "diff_size_explosion" || kind === "diff_file_explosion"
+    ? MAX_SIZE_AUTO_SPLITS
+    : MAX_DEFAULT_AUTO_SPLITS;
+}
 
 export const PlanSchema = z.object({
   tickets: z.array(
@@ -158,17 +165,18 @@ export async function handleDriftRemediation(
   ctx: SliceRuntimeContext,
 ): Promise<boolean> {
   const tDecompose = performance.now();
+  const maxSplits = getMaxAutoSplits(drift.kind);
   console.warn(`  [DRIFT] ${ticket.id}: ${drift.message}`);
 
-  if (ticket.splitDepth >= MAX_AUTO_SPLITS) {
+  if (ticket.splitDepth >= maxSplits) {
     ctx.dashboard.recordChallenge(ticket.id, {
       source: "drift_watchdog",
-      finding: `${drift.message} (max split depth ${MAX_AUTO_SPLITS} reached)`,
+      finding: `${drift.message} (max split depth ${maxSplits} reached)`,
       outcome: "escalated",
     });
     escalateTicketToHuman(
       ticket.id,
-      `Drift Watchdog stopped ticket (${drift.message}). Already at split depth ${ticket.splitDepth}/${MAX_AUTO_SPLITS}.`,
+      `Drift Watchdog stopped ticket (${drift.message}). Already at split depth ${ticket.splitDepth}/${maxSplits}.`,
       ctx.dashboard,
       ctx.pythonBin,
       {
@@ -184,7 +192,7 @@ export async function handleDriftRemediation(
       phase: "decompose",
       outcome: "escalated",
       durationMs: performance.now() - tDecompose,
-      detail: `max split depth ${MAX_AUTO_SPLITS} reached`,
+      detail: `max split depth ${maxSplits} reached`,
     });
     return false;
   }
@@ -219,7 +227,7 @@ export async function handleDriftRemediation(
 
     execFileSync(
       ctx.pythonBin,
-      ["scripts/local_tracker.py", "split", ticket.id, "--plan-json", "-", "--max-depth", String(MAX_AUTO_SPLITS)],
+      ["scripts/local_tracker.py", "split", ticket.id, "--plan-json", "-", "--max-depth", String(maxSplits)],
       {
         input: JSON.stringify(splitRun.output),
         stdio: ["pipe", "inherit", "inherit"],
@@ -281,7 +289,7 @@ export async function runWatchedContainer(params: {
   readonly logPath: string;
   readonly recordPostMetrics: boolean;
   readonly ctx: SliceRuntimeContext;
-}): Promise<{ readonly ok: boolean; readonly decomposed: boolean }> {
+}): Promise<{ readonly ok: boolean; readonly decomposed: boolean; readonly softDiffWarning?: string | null }> {
   const tPhase = performance.now();
   await using sandbox = await sandcastle.createSandbox({
     sandbox: createDockerSandbox(params.ctx.imageName),
@@ -316,7 +324,7 @@ export async function runWatchedContainer(params: {
     });
 
     const numstat = await sandbox.exec("git diff --numstat main..HEAD");
-    const { files: diffFiles, lines: diffLines } = parseGitNumstat(numstat.stdout);
+    const { files: diffFiles, lines: diffLines, weightedLines } = parseGitNumstat(numstat.stdout);
     const lastCtx = runResult.iterations.at(-1)?.contextWindow;
     if (params.recordPostMetrics) {
       const ctxPct =
@@ -331,13 +339,14 @@ export async function runWatchedContainer(params: {
       });
     }
 
-    const postDrift = watchdog.checkPostRun({
+    const postMetrics = {
       diffFiles,
-      diffLines,
+      diffLines: weightedLines,
       contextTokens: lastCtx?.tokens,
       contextLimit: lastCtx?.limit,
       completed: runResult.completionSignal !== undefined,
-    });
+    };
+    const postDrift = watchdog.checkPostRun(postMetrics);
     if (postDrift) {
       const stat = await sandbox.exec("git diff --stat main..HEAD");
       const decomposed = await handleDriftRemediation(
@@ -357,15 +366,24 @@ export async function runWatchedContainer(params: {
       });
       return { ok: false, decomposed };
     }
+    const softDiffWarning = watchdog.checkSoftDiffWarning(postMetrics);
+    if (softDiffWarning) {
+      params.ctx.dashboard.addEvent({
+        sliceId: params.ticket.id,
+        level: "warning",
+        headline: `Diff entered soft zone (${weightedLines} weighted lines) — delegating scope check to Reviewer`,
+        detail: softDiffWarning,
+      });
+    }
     params.ctx.tracer.recordSpan({
       cycle: params.cycle,
       sliceId: params.ticket.id,
       phase: params.phase,
       outcome: "pass",
       durationMs: performance.now() - tPhase,
-      detail: `${diffFiles} file(s), ${diffLines} line(s)`,
+      detail: `${diffFiles} file(s), ${diffLines} line(s) (${weightedLines} weighted)`,
     });
-    return { ok: true, decomposed: false };
+    return { ok: true, decomposed: false, softDiffWarning };
   } catch (err) {
     watchdog.dispose();
     const drift = watchdog.drift ?? (err instanceof DriftDetectedError ? err : null);

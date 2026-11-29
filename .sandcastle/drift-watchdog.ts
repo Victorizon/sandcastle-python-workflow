@@ -34,6 +34,7 @@ export interface DriftConfig {
   readonly maxRepeatedToolCalls: number;
   readonly maxOscillationCycles: number;
   readonly maxDiffLines: number;
+  readonly hardMaxDiffLines: number;
   readonly maxDiffFiles: number;
   readonly maxContextRatio: number;
   readonly maxContextTokens: number;
@@ -59,6 +60,7 @@ export const DEFAULT_DRIFT_CONFIG: DriftConfig = {
   maxRepeatedToolCalls: parsePositiveEnvNumber(process.env["DRIFT_MAX_REPEATED_TOOLS"], 6),
   maxOscillationCycles: parsePositiveEnvNumber(process.env["DRIFT_MAX_OSCILLATION_CYCLES"], 3),
   maxDiffLines: parsePositiveEnvNumber(process.env["DRIFT_MAX_DIFF_LINES"], 400),
+  hardMaxDiffLines: parsePositiveEnvNumber(process.env["DRIFT_HARD_MAX_DIFF_LINES"], 550),
   maxDiffFiles: parsePositiveEnvNumber(process.env["DRIFT_MAX_DIFF_FILES"], 6),
   maxContextRatio: parsePositiveEnvNumber(process.env["DRIFT_MAX_CONTEXT_RATIO"], 0.78),
   /** Hard absolute "smart zone" token ceiling (default 130,000 tokens). */
@@ -144,7 +146,12 @@ export class DriftWatchdog {
   private triggered: DriftDetectedError | null = null;
 
   constructor(config: Partial<DriftConfig> = {}) {
-    this.config = { ...DEFAULT_DRIFT_CONFIG, ...config };
+    const merged = { ...DEFAULT_DRIFT_CONFIG, ...config };
+    const hardMax =
+      config.maxDiffLines !== undefined && config.hardMaxDiffLines === undefined
+        ? merged.maxDiffLines
+        : Math.max(merged.maxDiffLines, merged.hardMaxDiffLines);
+    this.config = { ...merged, hardMaxDiffLines: hardMax };
     this.timer = setTimeout(() => {
       const mins = (this.config.maxTicketMs / 60_000).toFixed(1);
       this.trip(
@@ -245,6 +252,17 @@ export class DriftWatchdog {
     return null;
   }
 
+  checkSoftDiffWarning(metrics: PostRunMetrics): string | null {
+    if (
+      metrics.completed &&
+      metrics.diffLines > this.config.maxDiffLines &&
+      metrics.diffLines <= this.config.hardMaxDiffLines
+    ) {
+      return `Diff is ${metrics.diffLines} weighted lines (soft zone ${this.config.maxDiffLines + 1}–${this.config.hardMaxDiffLines}) — Reviewer: verify every line is strictly in-scope or request a split.`;
+    }
+    return null;
+  }
+
   checkPostRun(metrics: PostRunMetrics): DriftDetectedError | null {
     if (this.triggered) return this.triggered;
 
@@ -255,10 +273,11 @@ export class DriftWatchdog {
       );
     }
 
-    if (metrics.diffLines > this.config.maxDiffLines) {
+    const effectiveDiffLimit = metrics.completed ? this.config.hardMaxDiffLines : this.config.maxDiffLines;
+    if (metrics.diffLines > effectiveDiffLimit) {
       return new DriftDetectedError(
         "diff_size_explosion",
-        `changed ${metrics.diffLines} lines (limit ${this.config.maxDiffLines}); slice is too large`,
+        `changed ${metrics.diffLines} weighted lines (limit ${effectiveDiffLimit}); slice is too large`,
       );
     }
 

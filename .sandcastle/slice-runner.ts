@@ -47,6 +47,7 @@ export interface SliceRunnerOps {
     readonly ticket: PlannedTicket;
     readonly round: number;
     readonly powVerdict: PowVerdict | null;
+    readonly softDiffWarning?: string | null;
     readonly imageName: string;
   }) => Promise<{
     readonly reviewStdout: string;
@@ -96,11 +97,14 @@ const DEFAULT_SLICE_OPS: SliceRunnerOps = {
     };
   },
   runPow: runSliceProofOfWork,
-  runReview: async ({ ticket, round, powVerdict, imageName }) => {
+  runReview: async ({ ticket, round, powVerdict, softDiffWarning, imageName }) => {
     await using reviewSandbox = await sandcastle.createSandbox({
       sandbox: createDockerSandbox(imageName),
       branch: ticket.branch,
     });
+    const powEvidence = softDiffWarning
+      ? `${formatPowEvidenceForReviewer(powVerdict)}\n\n[WATCHDOG SOFT-ZONE NOTE] ${softDiffWarning}`
+      : formatPowEvidenceForReviewer(powVerdict);
     const review = await reviewSandbox.run({
       name: `Reviewer ${ticket.id} (round ${round}/${BASE_REVIEW_ROUNDS + 1})`,
       agent: createAgent("high"),
@@ -109,7 +113,7 @@ const DEFAULT_SLICE_OPS: SliceRunnerOps = {
         TICKET_ID: ticket.id,
         TICKET_TITLE: ticket.title,
         BRANCH: ticket.branch,
-        POW_EVIDENCE: formatPowEvidenceForReviewer(powVerdict),
+        POW_EVIDENCE: powEvidence,
       },
       maxIterations: 1,
     });
@@ -155,7 +159,10 @@ export async function processTicket(
   }
 
   // Phase A: Isolated Builder container (with 1 bounded infra retry from saved checkpoint)
-  let buildRes: { readonly ok: boolean; readonly decomposed: boolean } = { ok: false, decomposed: false };
+  let buildRes: { readonly ok: boolean; readonly decomposed: boolean; readonly softDiffWarning?: string | null } = {
+    ok: false,
+    decomposed: false,
+  };
   for (let infraAttempt = 0; infraAttempt <= MAX_INFRA_RETRIES; infraAttempt++) {
     try {
       buildRes = await ops.runWatched({
@@ -331,5 +338,14 @@ export async function processTicket(
     cycle,
     tracer: ctx.tracer,
   });
-  return runReviewPhase({ ticket, cycle, startedAtMs, logPath, powVerdict, ctx, ops });
+  return runReviewPhase({
+    ticket,
+    cycle,
+    startedAtMs,
+    logPath,
+    powVerdict,
+    softDiffWarning: buildRes.softDiffWarning ?? null,
+    ctx,
+    ops,
+  });
 }

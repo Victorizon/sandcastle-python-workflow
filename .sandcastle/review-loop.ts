@@ -4,12 +4,15 @@
  * 1 progress-granted final 3rd round when blockers narrow) + bounded infrastructure retry.
  */
 
+import path from "node:path";
 import { parseCheckMetrics } from "./dashboard.js";
 import { parsePositiveEnvNumber } from "./drift-watchdog.js";
+import { writePmHtmlReport } from "./pm-report.js";
 import type { PowVerdict } from "./pow-verifier.js";
 import {
   type PlannedTicket,
   type SliceRuntimeContext,
+  getBranchCheckpoint,
   parseVerdict,
 } from "./slice-container.js";
 import type { SliceRunnerOps } from "./slice-runner.js";
@@ -39,16 +42,75 @@ export function hasReviewProgress(
   return false;
 }
 
+function writeReviewDecisionBrief(params: {
+  readonly ticket: PlannedTicket;
+  readonly completedReviews: number;
+  readonly bonusGranted: boolean;
+  readonly postCheckExit: number;
+  readonly powVerdict: PowVerdict | null;
+  readonly blockers: readonly string[];
+  readonly logPath: string;
+}): string | null {
+  const { ticket, completedReviews, bonusGranted, postCheckExit, powVerdict, blockers, logPath } = params;
+  const safeId = ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-");
+  const checkpoint = getBranchCheckpoint(ticket.branch) ?? ticket.branch;
+  try {
+    return writePmHtmlReport(
+      {
+        kind: "factory",
+        slug: `decision-${safeId}`,
+        title: `Decision Brief: ${ticket.id} — ${ticket.title}`,
+        status: "attention",
+        statusLabel: "Decision Needed · Review Limit Reached",
+        executiveSummary: `Factory stopped after ${completedReviews} completed Adversarial Reviewer round(s)${bonusGranted ? " (including 1 progress-granted final round)" : ""}. Your branch checkpoint is preserved — pick Option A, B, or C below to move forward.`,
+        metrics: [
+          { label: "Saved Checkpoint", value: checkpoint, note: "Ready on local branch" },
+          { label: "Automated Gates", value: postCheckExit === 0 ? "PASS" : "FAIL", note: "scripts/check.py + scan" },
+          { label: "Review Rounds", value: String(completedReviews), note: bonusGranted ? "Includes bonus round" : "Blockers unchanged" },
+          { label: "Remaining Blockers", value: String(blockers.length), note: "Adversarial Reviewer" },
+        ],
+        sections: [
+          {
+            heading: "1. What Is Already Built & Verified",
+            bullets: [
+              `Preserved branch checkpoint: ${checkpoint}`,
+              `Deterministic host/container gates (check.py + adversarial scan): ${postCheckExit === 0 ? "PASSED" : "FAILED — inspect before merging"}`,
+              `Proof-of-Work verifier: ${powVerdict ? powVerdict.summary : "Not available for this run"}`,
+            ],
+          },
+          {
+            heading: "2. Remaining Adversarial Reviewer Blockers",
+            bullets: blockers.length > 0 ? blockers : ["Reviewer raised blocking findings or check.py failed."],
+          },
+          {
+            heading: "3. Choose Your Way Forward (Options A / B / C)",
+            bullets: [
+              `Option A — Accept As-Is: Inspect \`git diff main..${ticket.branch}\` and merge directly if the remaining finding is acceptable.`,
+              `Option B — Merge Current Work & Split Blocker: Merge \`${ticket.branch}\` now and open a small follow-up ticket for the remaining blocker.`,
+              `Option C — Steer & Run 1 Focused Fixer Pass: Add a 1-line hint (\`python scripts/local_tracker.py comment ${ticket.id} --body "..."\`), set status back to \`open\`, and re-run Factory.`,
+            ],
+          },
+        ],
+      },
+      path.dirname(logPath),
+    );
+  } catch {
+    return null;
+  }
+}
+
 export async function runReviewPhase(params: {
   readonly ticket: PlannedTicket;
   readonly cycle: number;
   readonly startedAtMs: number;
   readonly logPath: string;
   readonly powVerdict: PowVerdict | null;
+  readonly softDiffWarning?: string | null;
   readonly ctx: SliceRuntimeContext;
   readonly ops: SliceRunnerOps;
 }): Promise<{ approved: boolean; decomposed: boolean }> {
   const { ticket, cycle, startedAtMs, logPath, powVerdict, ctx, ops } = params;
+  let currentSoftWarning = params.softDiffWarning ?? null;
   const pendingReviewerFindings: string[] = [];
   let maxAllowedReviews = BASE_REVIEW_ROUNDS;
   let bonusGranted = false;
@@ -70,7 +132,13 @@ export async function runReviewPhase(params: {
     } | null = null;
     for (let infraAttempt = 0; infraAttempt <= MAX_INFRA_RETRIES; infraAttempt++) {
       try {
-        reviewResult = await ops.runReview({ ticket, round, powVerdict, imageName: ctx.imageName });
+        reviewResult = await ops.runReview({
+          ticket,
+          round,
+          powVerdict,
+          softDiffWarning: currentSoftWarning,
+          imageName: ctx.imageName,
+        });
         break;
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
@@ -180,11 +248,22 @@ export async function runReviewPhase(params: {
       const capReason = bonusGranted
         ? `Stopped after ${completedReviews} completed reviews (including 1 progress-granted final round).`
         : `Stopped after ${completedReviews} completed reviews (blockers did not narrow).`;
+      const briefPath = writeReviewDecisionBrief({
+        ticket,
+        completedReviews,
+        bonusGranted,
+        postCheckExit,
+        powVerdict,
+        blockers: currIssues.length > 0 ? currIssues : [findingText],
+        logPath,
+      });
       ops.escalate(ticket.id, `${capReason} Blocking findings: ${findingText}`, ctx.dashboard, ctx.pythonBin, {
         stopReason: "review_limit_reached",
         lastPhase: "review",
         branch: ticket.branch,
-        nextAction: "Inspect remaining Reviewer findings on saved branch and finish manually or re-scope.",
+        nextAction: briefPath
+          ? `Open Decision Brief (${briefPath}) and choose Option A (accept), B (split blocker), or C (1-line hint).`
+          : "Inspect remaining Reviewer findings on saved branch and finish manually or re-scope.",
       });
       return { approved: false, decomposed: false };
     }
@@ -237,6 +316,9 @@ export async function runReviewPhase(params: {
         });
       }
       return { approved: false, decomposed: fixRes.decomposed };
+    }
+    if (fixRes.softDiffWarning !== undefined) {
+      currentSoftWarning = fixRes.softDiffWarning;
     }
   }
 
