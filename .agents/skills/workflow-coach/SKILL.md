@@ -23,6 +23,7 @@ Match the user's current goal to the right tool from `docs/WORKFLOW_GUIDE.html` 
 - **Anti-bloat & security/symbolic scan:** `python scripts/anti_bloat_guard.py --full` and `python scripts/adversarial_scan.py --base main`.
 
 - **Unread report or unrated run detected:** Always start by reminding them of the exact `.sandcastle/logs/reports/*.html` path (mentioning its 1-click **Copy Jira Markup** button) and the 5-second `npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework` check.
+- **Post-grill prior-art or complex architecture/library research (`deep` / `deep-synthesis`):** Recommend `$deep-research` (3–5 parallel fresh-context angles, 8–12 search steps each, primary sources over snippets, max 1 follow-up round, 2-sentence summary + conflicting findings + `<= 30-line` Decision Card). Skip for bug fixes or small repo-local refactors.
 - **Unclear design or choosing between 2–3 architectures:** Suggest a Parallel Prototype Bake-Off (`npm --prefix .sandcastle run bakeoff -- --slug <name> --brief "<problem>"`) instead of over-specifying up front.
 - **Refactoring a large legacy script or parser:**
   1. Freeze existing lint/type debt with `python scripts/ratchet.py --init`.
