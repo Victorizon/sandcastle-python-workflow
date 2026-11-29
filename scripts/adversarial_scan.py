@@ -72,6 +72,8 @@ def _resolve_base_ref(root: Path, base_ref: str) -> str | None:
             cwd=root,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if proc.returncode == 0:
@@ -80,6 +82,8 @@ def _resolve_base_ref(root: Path, base_ref: str) -> str | None:
 
 
 def _run_diff_cover(root: Path, base_ref: str) -> tuple[str, bool, str]:
+    if not (root / "src").is_dir():
+        return ("diff-cover", True, "skipped (no `src/` directory)")
     pytest_bin = _resolve_py_tool("pytest")
     diff_cover_bin = _resolve_py_tool("diff-cover")
     if pytest_bin is None or diff_cover_bin is None:
@@ -95,6 +99,8 @@ def _run_diff_cover(root: Path, base_ref: str) -> tuple[str, bool, str]:
             cwd=root,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if test_proc.returncode != 0:
@@ -114,6 +120,8 @@ def _run_diff_cover(root: Path, base_ref: str) -> tuple[str, bool, str]:
             cwd=root,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if dc_proc.returncode == 0:
