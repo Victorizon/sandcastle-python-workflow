@@ -170,9 +170,10 @@ Watch the deterministic outer loop execute:
 
 ## Step 6: Daily Shipping Loop
 
-1. **Interactive Design (Codex in VS Code):** `$grill-me` (capped at 3 batches) → `$to-spec` → `$to-tickets` → commit tickets.
-2. **Deterministic Execution (Sandcastle in WSL2):** `npm --prefix .sandcastle run factory`.
-3. **Human Review & Compounding:** Review PR summary via `$pr` (One-Way Door rubric), then run `$retro` to promote every bug or edge case into a new fixture in `tests/fixtures/`, a rule in `scripts/ratchet.py`, or `CODING_STANDARDS.md`.
+1. **Interactive Design ONLY (Codex in VS Code):** `$grill-me` (capped at 3 batches) → `$to-spec` → `$to-tickets` → **STOP in chat** and commit `.scratch/` (`git add .scratch && git commit -m "chore: add spec and tickets"`).
+   - **Do NOT run `$implement-spec`** for normal work — `$implement-spec` runs on host worktrees and bypasses Docker isolation, DriftWatchdog, PoW Verifier, Fresh Reviewer, atomic rollback, and the Live PM Dashboard (`:4311`).
+2. **Deterministic Execution (Sandcastle Factory in WSL2 terminal):** `npm --prefix .sandcastle run factory` (or `SANDCASTLE_MAX_CYCLES=1 npm --prefix .sandcastle run factory` for 1 cycle).
+3. **Human Review & Compounding:** Inspect `npm --prefix .sandcastle run diagnose` and the saved PM HTML report, log a 5-second rating (`npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework`), then run `$retro` to promote edge cases into fixtures, `scripts/ratchet.py`, or `CODING_STANDARDS.md`.
 
 ---
 
