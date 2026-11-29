@@ -29,7 +29,7 @@ Match the user's current goal to the right tool from `docs/WORKFLOW_GUIDE.html` 
   2. Separate SDK I/O behind `src/app/adapters/` and pin current behavior with anonymized replay fixtures / Multi-Round Case Cassettes (see `docs/MULTI_ROUND_CASSETTE_PATTERN.md`).
   3. Add at least one `@given(...)` Hypothesis fail-closed property test and run `HYPOTHESIS_PROFILE=deep python scripts/check.py`.
 - **Multi-slice feature or goal (STRICT Factory handoff — never default to `$implement-spec`):**
-  1. Run `$grill-me` (bounded to <= 3 question batches) → `$to-spec` (numbered `REQ-*`, `INV-*`, `OUT-*` in `docs/specs/<slug>.md`) → `$to-tickets`, then **STOP in chat and commit `.scratch/`**.
+  1. Run `$grill-me` (bounded to <= 3 question batches) → `$to-spec` (numbered `REQ-*`, `INV-*`, `OUT-*` in `docs/specs/<slug>.md`) → `$to-tickets` (size every slice upfront for 1 clean Factory run: **<= 3 files, <= 200 diff lines, <= 5 acceptance criteria** — oversized tickets are caught and pre-split before Builder boots), then **STOP in chat and commit `.scratch/`**.
   2. **Do NOT invoke or recommend `$implement-spec`** (it runs on host worktrees with NO Docker isolation, NO DriftWatchdog, NO PoW Verifier, NO atomic rollback, and NO Live Dashboard `:4311`) unless the user explicitly asks to bypass Docker/Dashboard for a tiny interactive tweak.
   3. Check their Agent Trust Tier from Step 1 and direct them to the WSL2 terminal:
      - `Supervised Only` / `Factory Ready (Level 1)` -> `npm --prefix .sandcastle run factory` (or `SANDCASTLE_MAX_CYCLES=1 npm --prefix .sandcastle run factory` for a first run).
