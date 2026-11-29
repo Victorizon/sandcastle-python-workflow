@@ -5,12 +5,17 @@ __pycache__/
 .ruff_cache/
 .coverage
 .coverage.json
+.coverage.xml
+.testmondata
 htmlcov/
 *.egg-info/
 dist/
 build/
 .sandcastle/.env
+.sandcastle/.run.lock
 .sandcastle/redact-terms.local.txt
 .sandcastle/logs/
 .sandcastle/worktrees/
 .sandcastle/node_modules/
+.sandcastle/*-prototype.html
+docs/adr/drafts/

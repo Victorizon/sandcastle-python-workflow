@@ -26,6 +26,18 @@ def _init_temp_git_repo(tmp_path: Path) -> Path:
         "*.egg-info",
     )
     shutil.copytree(ROOT, repo, ignore=ignore)
+    smoke_issues = repo / ".scratch" / "workflow-smoke-test" / "issues"
+    smoke_issues.mkdir(parents=True, exist_ok=True)
+    (repo / ".scratch" / "workflow-smoke-test" / "spec.md").write_text(
+        "# Workflow Smoke Test Spec\n\nFail closed on unknown risk_tier.\n", encoding="utf-8"
+    )
+    (smoke_issues / "01-fail-closed-unknown-risk-tier.md").write_text(
+        "# 01: Fail closed on unknown risk_tier\n\n"
+        "**Status:** ready-for-agent\n"
+        "**Blocked by:** None\n"
+        "**Split depth:** 0\n",
+        encoding="utf-8",
+    )
     subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
     subprocess.run(
         ["git", "config", "user.email", "ci@example.test"],
