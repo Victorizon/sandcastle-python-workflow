@@ -28,11 +28,12 @@ Match the user's current goal to the right tool from `docs/WORKFLOW_GUIDE.html` 
   1. Freeze existing lint/type debt with `python scripts/ratchet.py --init`.
   2. Separate SDK I/O behind `src/app/adapters/` and pin current behavior with anonymized replay fixtures / Multi-Round Case Cassettes (see `docs/MULTI_ROUND_CASSETTE_PATTERN.md`).
   3. Add at least one `@given(...)` Hypothesis fail-closed property test and run `HYPOTHESIS_PROFILE=deep python scripts/check.py`.
-- **Multi-slice feature or goal:**
-  1. Run `$grill-me` (bounded to <= 3 question batches) and freeze numbered `REQ-*`, `INV-*`, `OUT-*` items in `docs/specs/<slug>.md` (from `docs/specs/TEMPLATE.md`).
-  2. Check their Agent Trust Tier from Step 1:
-     - `Supervised Only` / `Factory Ready (Level 1)` -> recommend `npm --prefix .sandcastle run factory`.
-     - `Goal Autonomy Ready (Level 2)` -> recommend `npm --prefix .sandcastle run goal -- --goal .sandcastle/goal.json --max-minutes 0`.
+- **Multi-slice feature or goal (STRICT Factory handoff — never default to `$implement-spec`):**
+  1. Run `$grill-me` (bounded to <= 3 question batches) → `$to-spec` (numbered `REQ-*`, `INV-*`, `OUT-*` in `docs/specs/<slug>.md`) → `$to-tickets`, then **STOP in chat and commit `.scratch/`**.
+  2. **Do NOT invoke or recommend `$implement-spec`** (it runs on host worktrees with NO Docker isolation, NO DriftWatchdog, NO PoW Verifier, NO atomic rollback, and NO Live Dashboard `:4311`) unless the user explicitly asks to bypass Docker/Dashboard for a tiny interactive tweak.
+  3. Check their Agent Trust Tier from Step 1 and direct them to the WSL2 terminal:
+     - `Supervised Only` / `Factory Ready (Level 1)` -> `npm --prefix .sandcastle run factory` (or `SANDCASTLE_MAX_CYCLES=1 npm --prefix .sandcastle run factory` for a first run).
+     - `Goal Autonomy Ready (Level 2)` -> `npm --prefix .sandcastle run goal -- --goal .sandcastle/goal.json --max-minutes 0`.
 - **Tech debt & churn cleanup:** Suggest `npm --prefix .sandcastle run nightly-arch -- --mode tickets` (1–2 churn-scoped proposals overnight).
 - **Workflow bug or harness improvement worth sharing upstream:** Recommend `python scripts/upstream_report.py --kind bug|improvement --title "..." --summary "..."` (issue description only — NEVER exports work code, auto-anonymizes PII/paths/tokens + `.sandcastle/redact-terms.local.txt`, defaults to dry-run preview, and requires explicit human `PUBLISH` confirmation).
 - **10+ verified runs on disk:** Remind them that `npm --prefix .sandcastle run tune` is unlocked to propose safety-clamped parameter improvements.
