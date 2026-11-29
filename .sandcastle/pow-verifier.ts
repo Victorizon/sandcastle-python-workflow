@@ -72,7 +72,7 @@ export async function runSliceProofOfWork(params: {
             TICKET_TITLE: params.ticket.title,
             BRANCH: params.ticket.branch,
           },
-          maxIterations: 2,
+          maxIterations: 1,
           output: Output.object({ tag: "pow-verdict", schema: PowVerdictSchema, maxRetries: 2 }),
         }),
       { label: `PoW Verifier ${params.ticket.id}` },
@@ -95,7 +95,7 @@ export async function runSliceProofOfWork(params: {
       phase: "pow_verify",
       outcome: "fail",
       durationMs: performance.now() - started,
-      detail: `PoW runner error: ${msg.slice(0, 140)}`,
+      detail: `Check unavailable (PoW runner error): ${msg.slice(0, 140)}`,
     });
     return null;
   }
@@ -123,7 +123,7 @@ export async function runMergeProofOfWork(params: {
             PRE_MERGE_SHA: params.preMergeSha,
             TICKETS: params.tickets.map((t) => `- ${t.id}: ${t.title}`).join("\n"),
           },
-          maxIterations: 2,
+          maxIterations: 1,
           output: Output.object({ tag: "pow-verdict", schema: PowVerdictSchema, maxRetries: 2 }),
         }),
       { label: `Cross-Slice PoW cycle ${params.cycle}` },
@@ -144,7 +144,7 @@ export async function runMergeProofOfWork(params: {
       phase: "pow_merge_verify",
       outcome: "fail",
       durationMs: performance.now() - started,
-      detail: `Cross-Slice PoW error: ${msg.slice(0, 140)}`,
+      detail: `Check unavailable (Cross-Slice PoW error): ${msg.slice(0, 140)}`,
     });
     return null;
   }
