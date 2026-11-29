@@ -83,6 +83,20 @@ test("serves live HTML and JSON state over HTTP", async () => {
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
     assert.ok(html.includes("PM Mission Control"));
+    assert.ok(html.includes("Docker Load"));
+
+    // Verify weighted pipeline progress is > 0 even when 0 slices have merged yet
+    assert.ok(body.metrics.totalSlices === 1);
+    const stateBeforeTerminal = dash.getState();
+    assert.equal(stateBeforeTerminal.metrics.completedSlices, 0);
+    assert.ok(stateBeforeTerminal.metrics.pipelineProgressPercent > 0);
+
+    // Verify emitTerminal records structured terminal event
+    dash.emitTerminal("blocked", "Stopped at review limit", ".sandcastle/logs/reports/r.html");
+    const afterTerminal = dash.getState();
+    assert.equal(afterTerminal.runStatus, "blocked");
+    assert.equal(afterTerminal.terminalEvent?.outcome, "blocked");
+    assert.equal(afterTerminal.terminalEvent?.reportPath, ".sandcastle/logs/reports/r.html");
   } finally {
     await dash.close();
   }

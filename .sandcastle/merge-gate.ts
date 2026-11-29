@@ -273,6 +273,8 @@ export function finalizeFactoryReport(dashboard: PMDashboard): void {
       },
     ],
   });
+  const outcome = finalState.runStatus === "complete" ? "complete" : "blocked";
+  dashboard.emitTerminal(outcome, finalState.headline, htmlPath);
   console.log(
     `Confidence: ${conf.overall.score}/100 (${conf.overall.badge})\nPM HTML report saved to: ${htmlPath}` +
       formatEndOfRunFooter({ kind: "factory", reportPath: htmlPath }),
