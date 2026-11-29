@@ -255,10 +255,10 @@ export function finalizeFactoryReport(dashboard: PMDashboard): void {
             return [
               s.id,
               s.title,
-              s.stage,
+              s.stopBadge ?? s.stage,
               sc ? `${sc.score}/100 · ${sc.badge}` : "--",
               String(s.watchdog.diffLines),
-              s.pmSummary,
+              s.savedCheckpoint ? `${s.pmSummary} (Checkpoint: ${s.savedCheckpoint})` : s.pmSummary,
             ];
           }),
         },

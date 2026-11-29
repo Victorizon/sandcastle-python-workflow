@@ -1,6 +1,7 @@
 /**
  * Deep module owning the 3-phase single-slice lifecycle:
- * Phase A (Builder), Phase B (Zero-trust Verifier + Fixer), Phase C (PoW + Adversarial Reviewer).
+ * Pre-flight sizing gate -> Phase A (Builder) -> Phase B (Zero-trust Verifier + Fixer)
+ * -> Phase C (PoW + Adaptive Adversarial Reviewer via `review-loop.ts`).
  */
 
 import { execFileSync } from "node:child_process";
@@ -11,18 +12,20 @@ import { parseCheckMetrics } from "./dashboard.js";
 import { DriftDetectedError } from "./drift-watchdog.js";
 import { type PowVerdict, formatPowEvidenceForReviewer, runSliceProofOfWork } from "./pow-verifier.js";
 import { type TicketSizeAssessment, assessTicketSizeRisk } from "./preflight.js";
+import { BASE_REVIEW_ROUNDS, hasReviewProgress, runReviewPhase } from "./review-loop.js";
 import {
   type PlannedTicket,
   type SliceRuntimeContext,
   escalateTicketToHuman,
   handleDriftRemediation,
   isAheadOfHead,
-  parseVerdict,
   runWatchedContainer,
 } from "./slice-container.js";
 
+export { hasReviewProgress };
+
 const MAX_VERIFY_RETRIES = 2;
-const MAX_REVIEW_ROUNDS = 2;
+const MAX_INFRA_RETRIES = 1;
 
 export interface SliceRunnerOps {
   readonly inspectTicketSize?: (ticket: PlannedTicket, pythonBin: string) => TicketSizeAssessment;
@@ -99,7 +102,7 @@ const DEFAULT_SLICE_OPS: SliceRunnerOps = {
       branch: ticket.branch,
     });
     const review = await reviewSandbox.run({
-      name: `Reviewer ${ticket.id} (round ${round}/${MAX_REVIEW_ROUNDS})`,
+      name: `Reviewer ${ticket.id} (round ${round}/${BASE_REVIEW_ROUNDS + 1})`,
       agent: createAgent("high"),
       promptFile: "./.sandcastle/review-prompt.md",
       promptArgs: {
@@ -151,19 +154,43 @@ export async function processTicket(
     }
   }
 
-  // Phase A: Isolated Builder container
-  const buildRes = await ops.runWatched({
-    ticket,
-    cycle,
-    phase: "implement",
-    name: `Implementer ${ticket.id}`,
-    promptFile: "./.sandcastle/implement-prompt.md",
-    promptArgs: { TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch },
-    startedAtMs,
-    logPath,
-    recordPostMetrics: true,
-    ctx,
-  });
+  // Phase A: Isolated Builder container (with 1 bounded infra retry from saved checkpoint)
+  let buildRes: { readonly ok: boolean; readonly decomposed: boolean } = { ok: false, decomposed: false };
+  for (let infraAttempt = 0; infraAttempt <= MAX_INFRA_RETRIES; infraAttempt++) {
+    try {
+      buildRes = await ops.runWatched({
+        ticket,
+        cycle,
+        phase: "implement",
+        name: `Implementer ${ticket.id}`,
+        promptFile: "./.sandcastle/implement-prompt.md",
+        promptArgs: { TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch },
+        startedAtMs,
+        logPath,
+        recordPostMetrics: true,
+        ctx,
+      });
+      break;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (infraAttempt < MAX_INFRA_RETRIES) {
+        ctx.dashboard.addEvent({
+          sliceId: ticket.id,
+          level: "warning",
+          headline: "Builder infrastructure error — retrying once from checkpoint",
+          detail: msg,
+        });
+        continue;
+      }
+      ops.escalate(ticket.id, `Builder failed due to infrastructure error: ${msg}`, ctx.dashboard, ctx.pythonBin, {
+        stopReason: "infrastructure_error",
+        lastPhase: "implement",
+        branch: ticket.branch,
+        nextAction: "Inspect Docker/session-export error and re-run Factory or resume from saved branch.",
+      });
+      return { approved: false, decomposed: false };
+    }
+  }
   if (!buildRes.ok) {
     return { approved: false, decomposed: buildRes.decomposed };
   }
@@ -200,6 +227,12 @@ export async function processTicket(
           `BLOCKED by strict test/harness lock (\`scripts/test_guard.py\`, strike ${tamperStrikes}):\n\n${guardOut}`,
           ctx.dashboard,
           ctx.pythonBin,
+          {
+            stopReason: "tamper_blocked",
+            lastPhase: "verify",
+            branch: ticket.branch,
+            nextAction: "Inspect unauthorized test/harness diff and fix properly.",
+          },
         );
         return { approved: false, decomposed: false };
       }
@@ -253,6 +286,12 @@ export async function processTicket(
         `Deterministic gate \`python scripts/check.py\` still failed after ${MAX_VERIFY_RETRIES} fresh Fixer rounds.`,
         ctx.dashboard,
         ctx.pythonBin,
+        {
+          stopReason: "verification_failed",
+          lastPhase: "verify",
+          branch: ticket.branch,
+          nextAction: "Run `python scripts/check.py` on saved branch and resolve remaining failures.",
+        },
       );
       return { approved: false, decomposed: false };
     }
@@ -285,128 +324,12 @@ export async function processTicket(
     return { approved: false, decomposed: false };
   }
 
-  // Phase C: Proof-of-Work Verifier + Fresh-context Adversarial Reviewer
+  // Phase C: Proof-of-Work Verifier + Adaptive Fresh-context Adversarial Reviewer
   const powVerdict = await ops.runPow({
     imageName: ctx.imageName,
     ticket,
     cycle,
     tracer: ctx.tracer,
   });
-  const pendingReviewerFindings: string[] = [];
-  for (let round = 1; round <= MAX_REVIEW_ROUNDS; round++) {
-    ctx.dashboard.upsertSlice(ticket.id, {
-      stage: "reviewing",
-      pmSummary: `Fresh Adversarial Reviewer checking diff against spec & CODING_STANDARDS.md (round ${round}/${MAX_REVIEW_ROUNDS})...`,
-    });
-
-    const tReview = performance.now();
-    const { reviewStdout, postCheckExit, postCheckOut } = await ops.runReview({
-      ticket,
-      round,
-      powVerdict,
-      imageName: ctx.imageName,
-    });
-    const verdict = parseVerdict(reviewStdout);
-    if (postCheckExit === 0 && verdict?.approved) {
-      for (const prev of pendingReviewerFindings.splice(0)) {
-        ctx.dashboard.recordChallenge(ticket.id, { source: "reviewer", finding: prev, outcome: "fixed" });
-      }
-      ctx.tracer.recordSpan({
-        cycle,
-        sliceId: ticket.id,
-        phase: "review",
-        outcome: "pass",
-        durationMs: performance.now() - tReview,
-        detail: verdict.summary,
-      });
-      const q = parseCheckMetrics(postCheckOut);
-      ctx.dashboard.recordQualityMetrics(q.coveragePercent, q.mutationScore);
-      ctx.dashboard.upsertSlice(ticket.id, {
-        stage: "merging",
-        pmSummary: `Approved by Fresh Reviewer: ${verdict.summary}`,
-      });
-      ctx.dashboard.addEvent({
-        sliceId: ticket.id,
-        level: "success",
-        headline: "Passed 6 gates & Fresh Adversarial Review",
-        detail: verdict.summary,
-      });
-      return { approved: true, decomposed: false };
-    }
-
-    const findingText =
-      verdict?.blockingIssues.join("; ") || "Reviewer raised blocking findings or check.py failed.";
-    ctx.tracer.recordSpan({
-      cycle,
-      sliceId: ticket.id,
-      phase: "review",
-      outcome: round === MAX_REVIEW_ROUNDS ? "escalated" : "fail",
-      durationMs: performance.now() - tReview,
-      detail: findingText,
-    });
-    if (round === MAX_REVIEW_ROUNDS) {
-      for (const prev of pendingReviewerFindings.splice(0)) {
-        ctx.dashboard.recordChallenge(ticket.id, { source: "reviewer", finding: prev, outcome: "escalated" });
-      }
-      ctx.dashboard.recordChallenge(ticket.id, {
-        source: "reviewer",
-        finding: findingText,
-        outcome: "escalated",
-      });
-      ops.escalate(
-        ticket.id,
-        `Stopped at max review rounds (${MAX_REVIEW_ROUNDS}). Blocking findings: ${findingText}`,
-        ctx.dashboard,
-        ctx.pythonBin,
-      );
-      return { approved: false, decomposed: false };
-    }
-
-    pendingReviewerFindings.push(findingText);
-    ctx.dashboard.addEvent({
-      sliceId: ticket.id,
-      level: "challenge",
-      headline: `Adversarial Reviewer challenged diff (round ${round})`,
-      detail: findingText,
-    });
-    ctx.dashboard.upsertSlice(ticket.id, {
-      stage: "remediating",
-      pmSummary: "Adversarial Reviewer caught blocking findings — booting fresh Fixer container...",
-    });
-
-    const feedback = verdict?.blockingIssues.join("\n- ") || postCheckOut.slice(-3000);
-    const fixRes = await ops.runWatched({
-      ticket,
-      cycle,
-      phase: "fix",
-      name: `Fixer ${ticket.id}`,
-      promptFile: "./.sandcastle/fix-prompt.md",
-      promptArgs: {
-        TICKET_ID: ticket.id,
-        TICKET_TITLE: ticket.title,
-        BRANCH: ticket.branch,
-        FAILURE_SOURCE: `Adversarial Reviewer (round ${round})`,
-        FAILURE_DETAILS: `- ${feedback}`,
-      },
-      startedAtMs,
-      logPath,
-      recordPostMetrics: false,
-      ctx,
-    });
-    if (!fixRes.ok) {
-      const outcome = fixRes.decomposed ? "split" : "escalated";
-      const unresolved = pendingReviewerFindings.splice(0);
-      for (const prev of unresolved) {
-        ctx.dashboard.recordChallenge(ticket.id, { source: "reviewer", finding: prev, outcome });
-      }
-      if (!fixRes.decomposed && unresolved.length > 0) {
-        const priorSummary = ctx.dashboard.getState().slices.find((s) => s.id === ticket.id)?.pmSummary ?? "";
-        const handoff = `${priorSummary ? `${priorSummary} | ` : ""}Unresolved Reviewer finding(s): ${unresolved.join("; ")}`;
-        ops.escalate(ticket.id, handoff, ctx.dashboard, ctx.pythonBin);
-      }
-      return { approved: false, decomposed: fixRes.decomposed };
-    }
-  }
-
-  return { approved: false, decomposed: false };
+  return runReviewPhase({ ticket, cycle, startedAtMs, logPath, powVerdict, ctx, ops });
 }

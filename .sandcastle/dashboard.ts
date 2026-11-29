@@ -41,6 +41,23 @@ export interface WatchdogSnapshot {
   readonly contextPercent: number;
 }
 
+export type StopReason =
+  | "review_limit_reached"
+  | "infrastructure_error"
+  | "verification_failed"
+  | "watchdog_limit_reached"
+  | "tamper_blocked"
+  | "decision_needed";
+
+export const STOP_REASON_LABELS: Record<StopReason, string> = {
+  review_limit_reached: "Review limit reached",
+  infrastructure_error: "Infrastructure error",
+  verification_failed: "Verification failed",
+  watchdog_limit_reached: "Watchdog limit reached",
+  tamper_blocked: "Tamper blocked",
+  decision_needed: "Decision needed",
+};
+
 export interface SliceCard {
   readonly id: string;
   readonly title: string;
@@ -48,6 +65,11 @@ export interface SliceCard {
   readonly splitDepth: number;
   readonly parentId?: string;
   readonly stage: SliceStage;
+  readonly stopReason?: StopReason;
+  readonly stopBadge?: string;
+  readonly lastPhase?: string;
+  readonly savedCheckpoint?: string;
+  readonly nextAction?: string;
   readonly pmSummary: string;
   readonly containerName?: string;
   readonly watchdog: WatchdogSnapshot;
@@ -249,6 +271,11 @@ export class PMDashboard {
       splitDepth: patch.splitDepth ?? existing?.splitDepth ?? 0,
       parentId: patch.parentId ?? existing?.parentId,
       stage: patch.stage ?? existing?.stage ?? "queued",
+      stopReason: patch.stopReason ?? existing?.stopReason,
+      stopBadge: patch.stopBadge ?? existing?.stopBadge,
+      lastPhase: patch.lastPhase ?? existing?.lastPhase,
+      savedCheckpoint: patch.savedCheckpoint ?? existing?.savedCheckpoint,
+      nextAction: patch.nextAction ?? existing?.nextAction,
       pmSummary: patch.pmSummary ?? existing?.pmSummary ?? "Queued for container execution",
       containerName: patch.containerName ?? existing?.containerName,
       watchdog: {

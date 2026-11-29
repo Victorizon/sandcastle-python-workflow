@@ -584,7 +584,7 @@ export function renderDashboardHtml(): string {
                 <div class="slice-id">\${esc(s.id)}\${depthTag}\${ctrTag}</div>
                 <div class="slice-title">\${esc(s.title)}</div>
               </div>
-              <span class="badge b-\${esc(s.stage)}">\${esc(s.stage.replace("_"," "))}</span>
+              <span class="badge b-\${esc(s.stage)}">\${esc(s.stopBadge || s.stage.replace("_"," "))}</span>
             </div>
             <div class="stepper">\${steps}</div>
             <div class="pm-summary">\${esc(s.pmSummary)}</div>
