@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -7,7 +7,12 @@ import { PMDashboard } from "./dashboard.js";
 import { type PhaseSpan, RunTracer } from "./diagnostics.js";
 import { type MergeGateOps, mergeAndVerifyBatch } from "./merge-gate.js";
 import { assessTicketSizeRisk } from "./preflight.js";
-import { type PlannedTicket, type SliceRuntimeContext, parseVerdict } from "./slice-container.js";
+import {
+  type PlannedTicket,
+  type SliceRuntimeContext,
+  getMaxAutoSplits,
+  parseVerdict,
+} from "./slice-container.js";
 import { type SliceRunnerOps, hasReviewProgress, processTicket } from "./slice-runner.js";
 
 function makeTempContext(): { ctx: SliceRuntimeContext; cleanup: () => void; readSpans: () => PhaseSpan[] } {
@@ -221,16 +226,17 @@ test("mergeAndVerifyBatch rolls back atomically on Merger crash, host gate failu
     assert.deepEqual(rollbacks, ["abc1234deadbeef"]);
     assert.deepEqual(escalations, ["SLICE-1"]);
 
-    // 3. Multi-branch Cross-Slice Auditor rejects -> atomic rollback + escalate both slices
+    // 3. Multi-branch Cross-Slice Auditor rejects -> atomic rollback, then salvages 1 clean solo slice and parks the other
     rollbacks.length = 0;
     escalations.length = 0;
     const auditFailOk = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 3, ctx, {
       ...baseOps,
       runCrossSliceAudit: async () => REJECT_VERDICT,
     });
-    assert.equal(auditFailOk, false);
+    assert.equal(auditFailOk, true);
     assert.deepEqual(rollbacks, ["abc1234deadbeef"]);
-    assert.deepEqual(escalations, ["SLICE-1", "SLICE-2"]);
+    assert.deepEqual(escalations, ["SLICE-2"]);
+    assert.equal(ctx.dashboard.getState().slices.find((s) => s.id === "SLICE-1")?.stage, "merged");
 
     const spans = readSpans();
     assert.ok(spans.some((s) => s.phase === "merge" && s.outcome === "rollback"));
@@ -489,5 +495,91 @@ test("Issue #42: Reviewer infrastructure error retries once without consuming re
     assert.equal(capturedMeta?.branch, "sandcastle/slice-2");
   } finally {
     run2.cleanup();
+  }
+});
+
+test("Continuity upgrades: smart 2nd auto-split applies only to size/file explosions, never thrash or timeout", () => {
+  assert.equal(getMaxAutoSplits("diff_size_explosion"), 2);
+  assert.equal(getMaxAutoSplits("diff_file_explosion"), 2);
+  assert.equal(getMaxAutoSplits("thrash_loop"), 1);
+  assert.equal(getMaxAutoSplits("wall_clock_timeout"), 1);
+  assert.equal(getMaxAutoSplits("tool_call_limit"), 1);
+  assert.equal(getMaxAutoSplits("context_rot"), 1);
+});
+
+test("Continuity upgrades: soft diff warning forwards to Reviewer and review_limit_reached generates 1-page HTML Decision Brief", async () => {
+  const { ctx, cleanup } = makeTempContext();
+  let briefPath: string | null = null;
+  try {
+    let seenWarning: string | null | undefined;
+    let capturedNextAction: string | undefined;
+    const ops: SliceRunnerOps = {
+      runWatched: async () => ({
+        ok: true,
+        decomposed: false,
+        softDiffWarning: "Diff is 435 weighted lines (soft zone 401–550)",
+      }),
+      runVerify: async () => ({ guardExit: 0, guardOut: "", checkExit: 0, checkOut: "" }),
+      runPow: async () => null,
+      runReview: async (p) => {
+        seenWarning = p.softDiffWarning;
+        return { reviewStdout: REJECT_VERDICT, postCheckExit: 0, postCheckOut: "" };
+      },
+      isAhead: () => true,
+      escalate: (_id, _reason, _dash, _py, meta) => {
+        capturedNextAction = meta?.nextAction;
+      },
+    };
+
+    const res = await processTicket(TICKET_A, 1, ctx, ops);
+    assert.deepEqual(res, { approved: false, decomposed: false });
+    assert.match(seenWarning ?? "", /435 weighted lines/u);
+    assert.match(capturedNextAction ?? "", /Open Decision Brief/u);
+    const match = /\(([^)]+factory-decision-[^)]+\.html)\)/u.exec(capturedNextAction ?? "");
+    assert.ok(match?.[1], "Expected Decision Brief HTML path in nextAction");
+    briefPath = match[1];
+    assert.equal(existsSync(briefPath), true);
+    const html = readFileSync(briefPath, "utf8");
+    assert.match(html, /Option A/u);
+    assert.match(html, /Option B/u);
+    assert.match(html, /Option C/u);
+    assert.match(html, /Empty input crashes parser/u);
+  } finally {
+    if (briefPath && existsSync(briefPath)) rmSync(briefPath, { force: true });
+    cleanup();
+  }
+});
+
+test("Continuity upgrades: 2-branch host-check clash salvages clean slice solo and parks conflicting slice", async () => {
+  const { ctx, cleanup } = makeTempContext();
+  try {
+    const rollbacks: string[] = [];
+    const escalations: string[] = [];
+    let mergedBranches: string[] = [];
+    let headCounter = 0;
+
+    const ops: MergeGateOps = {
+      getHeadSha: () => `sha-${headCounter}`,
+      runMerger: async (tickets) => {
+        mergedBranches = tickets.map((t) => t.id);
+        headCounter += 1;
+      },
+      runHostChecks: () => {
+        // Combined batch fails; SLICE-1 solo passes; SLICE-2 solo fails
+        return mergedBranches.length === 1 && mergedBranches[0] === "SLICE-1";
+      },
+      runMergePow: async () => null,
+      runCrossSliceAudit: async () => APPROVE_VERDICT,
+      rollback: (sha) => rollbacks.push(sha),
+      escalate: (id) => escalations.push(id),
+    };
+
+    const ok = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 1, ctx, ops);
+    assert.equal(ok, true);
+    assert.deepEqual(escalations, ["SLICE-2"]);
+    assert.equal(ctx.dashboard.getState().slices.find((s) => s.id === "SLICE-1")?.stage, "merged");
+    assert.equal(rollbacks.length, 2); // 1 batch rollback + 1 solo rollback for SLICE-2
+  } finally {
+    cleanup();
   }
 });

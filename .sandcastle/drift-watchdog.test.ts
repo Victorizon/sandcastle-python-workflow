@@ -169,3 +169,31 @@ test("parsePositiveEnvNumber falls back safely on blank, NaN, or non-positive va
   assert.equal(parsePositiveEnvNumber("0", 130_000, true), 0);
   assert.equal(parsePositiveEnvNumber("250", 400), 250);
 });
+
+test("soft diff zone (401-550 weighted lines) warns Reviewer on clean completion and hard-aborts above 550 or incomplete", () => {
+  const wd = new DriftWatchdog({
+    maxTicketMs: 60_000,
+    maxDiffLines: 400,
+    hardMaxDiffLines: 550,
+    maxDiffFiles: 6,
+  });
+  try {
+    // 412 weighted lines + completed === true -> NO hard abort, returns softDiffWarning
+    const softMetrics = { diffFiles: 3, diffLines: 412, completed: true };
+    assert.equal(wd.checkPostRun(softMetrics), null);
+    const warning = wd.checkSoftDiffWarning(softMetrics);
+    assert.ok(warning !== null);
+    assert.match(warning, /412 weighted lines/u);
+    assert.match(warning, /401–550/u);
+
+    // 412 weighted lines + completed === false -> STILL hard-aborts (agent did not finish cleanly)
+    const incompleteDrift = wd.checkPostRun({ diffFiles: 3, diffLines: 412, completed: false });
+    assert.equal(incompleteDrift?.kind, "diff_size_explosion");
+
+    // 560 weighted lines + completed === true -> hard-aborts above hardMaxDiffLines
+    const hardDrift = wd.checkPostRun({ diffFiles: 3, diffLines: 560, completed: true });
+    assert.equal(hardDrift?.kind, "diff_size_explosion");
+  } finally {
+    wd.dispose();
+  }
+});

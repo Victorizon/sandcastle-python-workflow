@@ -173,11 +173,58 @@ export async function mergeAndVerifyBatch(
     } catch (err) {
       console.error(`Failed to roll back main to ${preMergeSha}:`, err);
     }
-    const reason = multiMergeConflictIssue
+    const batchReason = multiMergeConflictIssue
       ? `Post-merge cross-slice audit blocked batch (main atomically rolled back to ${preMergeSha.slice(0, 7)}): ${multiMergeConflictIssue}`
       : `Host post-merge \`python scripts/check.py\` FAILED (main atomically rolled back to ${preMergeSha.slice(0, 7)}).`;
+
+    // Smarter post-merge fallback for multi-branch batches: salvage clean solo slice(s) instead of parking all.
+    if (readyToMerge.length >= 2) {
+      const { shipped, blocked } = await runSoloFallbackMerges({
+        readyToMerge,
+        preMergeSha,
+        auditBlockedBatch: multiMergeConflictIssue !== null,
+        cycle,
+        ctx,
+        ops,
+      });
+      for (const t of blocked) {
+        ops.escalate(
+          t.id,
+          shipped.length > 0
+            ? `${batchReason} Salvaged ${shipped.map((s) => s.id).join(", ")} solo; parked ${t.id} to avoid conflict.`
+            : batchReason,
+          ctx.dashboard,
+          ctx.pythonBin,
+          {
+            stopReason: "verification_failed",
+            lastPhase: "merge",
+            branch: t.branch,
+            nextAction: "Rebase saved branch onto updated main and re-run Factory or merge manually.",
+          },
+        );
+      }
+      if (shipped.length > 0) {
+        ctx.dashboard.addEvent({
+          level: "warning",
+          headline: `Batch clash recovered: shipped ${shipped.length}/${readyToMerge.length} slice(s) solo`,
+          detail: `Shipped: ${shipped.map((s) => s.id).join(", ")} | Parked for human: ${blocked.map((b) => b.id).join(", ")}`,
+        });
+        return true;
+      }
+      ctx.dashboard.setRunStatus(
+        "blocked",
+        `Post-merge verification failed for all ${readyToMerge.length} slices — main atomically rolled back to ${preMergeSha.slice(0, 7)}.`,
+      );
+      return false;
+    }
+
     for (const t of readyToMerge) {
-      ops.escalate(t.id, reason, ctx.dashboard, ctx.pythonBin);
+      ops.escalate(t.id, batchReason, ctx.dashboard, ctx.pythonBin, {
+        stopReason: "verification_failed",
+        lastPhase: "merge",
+        branch: t.branch,
+        nextAction: "Inspect host check.py failure on saved branch before re-merging.",
+      });
     }
     ctx.dashboard.setRunStatus(
       "blocked",
@@ -193,6 +240,57 @@ export async function mergeAndVerifyBatch(
     });
   }
   return true;
+}
+
+async function runSoloFallbackMerges(params: {
+  readonly readyToMerge: readonly PlannedTicket[];
+  readonly preMergeSha: string;
+  readonly auditBlockedBatch: boolean;
+  readonly cycle: number;
+  readonly ctx: SliceRuntimeContext;
+  readonly ops: MergeGateOps;
+}): Promise<{ shipped: PlannedTicket[]; blocked: PlannedTicket[] }> {
+  const { readyToMerge, preMergeSha, auditBlockedBatch, cycle, ctx, ops } = params;
+  const shipped: PlannedTicket[] = [];
+  const blocked: PlannedTicket[] = [];
+  let currentHead = preMergeSha;
+
+  for (const ticket of readyToMerge) {
+    // When Cross-Slice Auditor blocked combining these branches, salvage at most 1 solo slice
+    // so we never re-combine the conflicting pair without re-auditing.
+    if (auditBlockedBatch && shipped.length >= 1) {
+      blocked.push(ticket);
+      continue;
+    }
+    try {
+      await ops.runMerger([ticket], cycle, ctx);
+    } catch {
+      try {
+        ops.rollback(currentHead);
+      } catch (rbErr) {
+        console.error(`Solo fallback rollback failed for ${ticket.id}:`, rbErr);
+      }
+      blocked.push(ticket);
+      continue;
+    }
+    const soloOk = ops.runHostChecks(currentHead, ctx.pythonBin);
+    if (soloOk) {
+      shipped.push(ticket);
+      currentHead = ops.getHeadSha();
+      ctx.dashboard.upsertSlice(ticket.id, {
+        stage: "merged",
+        pmSummary: "Merged solo after multi-branch batch clash; re-verified on host via check.py.",
+      });
+    } else {
+      try {
+        ops.rollback(currentHead);
+      } catch (rbErr) {
+        console.error(`Solo fallback rollback failed for ${ticket.id}:`, rbErr);
+      }
+      blocked.push(ticket);
+    }
+  }
+  return { shipped, blocked };
 }
 
 export function finalizeFactoryReport(dashboard: PMDashboard): void {
