@@ -90,15 +90,24 @@ export interface DashboardMetrics {
   readonly totalSlices: number;
   readonly completedSlices: number;
   readonly activeSlices: number;
+  readonly maxParallelSlots: number;
   readonly splitSlices: number;
   readonly escalatedSlices: number;
   readonly progressPercent: number;
+  readonly pipelineProgressPercent: number;
   readonly adversarialChallengesRaised: number;
   readonly adversarialChallengesResolved: number;
   readonly testTamperBlocks: number;
   readonly driftAutoSplits: number;
   readonly latestCoveragePercent: number | null;
   readonly latestMutationScore: number | null;
+}
+
+export interface TerminalRunEvent {
+  readonly outcome: "complete" | "blocked" | "stopped";
+  readonly summary: string;
+  readonly reportPath?: string;
+  readonly timestamp: string;
 }
 
 export interface DashboardState {
@@ -111,6 +120,7 @@ export interface DashboardState {
   readonly startedAt: string;
   readonly updatedAt: string;
   readonly headline: string;
+  readonly terminalEvent?: TerminalRunEvent;
   readonly metrics: DashboardMetrics;
   readonly slices: readonly SliceCard[];
   readonly timeline: readonly TimelineEntry[];
@@ -150,11 +160,13 @@ export function parseCheckMetrics(output: string): {
 
 export class PMDashboard {
   private server: http.Server | null = null;
+  private heartbeatTimer: NodeJS.Timeout | null = null;
   private readonly clients = new Set<http.ServerResponse>();
   private readonly slices = new Map<string, SliceCard>();
   private readonly timeline: TimelineEntry[] = [];
   private nextEventId = 1;
   private runStatus: DashboardState["runStatus"] = "running";
+  private terminalEvent: TerminalRunEvent | undefined;
   private cycle = 1;
   private maxCycles = 6;
   private headline = "Initializing containerized workflow...";
@@ -221,13 +233,38 @@ export class PMDashboard {
       srv.listen(preferredPort, "127.0.0.1", () => resolve());
     });
 
+    this.heartbeatTimer = setInterval(() => {
+      const ping = `event: heartbeat\ndata: ${JSON.stringify({ ts: new Date().toISOString() })}\n\n`;
+      for (const c of this.clients) {
+        try { c.write(ping); } catch { this.clients.delete(c); }
+      }
+    }, 15_000);
+    this.heartbeatTimer.unref();
     return this.url ?? `http://127.0.0.1:${preferredPort}`;
   }
 
-  async close(): Promise<void> {
-    for (const client of this.clients) {
-      client.end();
+  emitTerminal(outcome: TerminalRunEvent["outcome"], summary: string, reportPath?: string): void {
+    this.runStatus = outcome === "complete" ? "complete" : "blocked";
+    this.headline = summary;
+    this.terminalEvent = { outcome, summary, reportPath, timestamp: new Date().toISOString() };
+    const state = this.getState();
+    const payload = JSON.stringify(state);
+    if (this.stateFilePath) {
+      try {
+        const dir = path.dirname(this.stateFilePath);
+        mkdirSync(dir, { recursive: true });
+        writeFileSync(this.stateFilePath, JSON.stringify(state, null, 2), "utf8");
+        writeFileSync(path.join(dir, "last-terminal-event.json"), JSON.stringify(this.terminalEvent, null, 2), "utf8");
+      } catch { /* non-fatal */ }
     }
+    for (const c of this.clients) {
+      try { c.write(`event: terminal\ndata: ${payload}\n\n`); } catch { this.clients.delete(c); }
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.heartbeatTimer) { clearInterval(this.heartbeatTimer); this.heartbeatTimer = null; }
+    for (const c of this.clients) c.end();
     this.clients.clear();
     if (!this.server) return;
     await new Promise<void>((resolve) => {
@@ -344,16 +381,23 @@ export class PMDashboard {
     }
 
     const denominator = activeWorkItems.length;
-    const progressPercent =
-      denominator === 0 ? 0 : Math.round((completed / denominator) * 100);
+    const progressPercent = denominator === 0 ? 0 : Math.round((completed / denominator) * 100);
+    const stageWeight: Record<SliceStage, number> = {
+      queued: 0, implementing: 0.35, verifying: 0.55, reviewing: 0.75,
+      remediating: 0.7, merging: 0.9, merged: 1, split: 0, needs_human: 0.6,
+    };
+    const weightedSum = activeWorkItems.reduce((acc, s) => acc + (stageWeight[s.stage] ?? 0), 0);
+    const pipelineProgressPercent = denominator === 0 ? 0 : Math.round((weightedSum / denominator) * 100);
 
     return {
       totalSlices: denominator,
       completedSlices: completed,
       activeSlices: active,
+      maxParallelSlots: 2,
       splitSlices: split,
       escalatedSlices: escalated,
       progressPercent,
+      pipelineProgressPercent,
       adversarialChallengesRaised: challengesRaised,
       adversarialChallengesResolved: challengesResolved,
       testTamperBlocks: tamperBlocks,
@@ -374,6 +418,7 @@ export class PMDashboard {
       startedAt: this.startedAt,
       updatedAt: new Date().toISOString(),
       headline: this.headline,
+      terminalEvent: this.terminalEvent,
       metrics: this.computeMetrics(),
       slices: [...this.slices.values()],
       timeline: this.timeline,
@@ -392,11 +437,7 @@ export class PMDashboard {
       }
     }
     for (const client of this.clients) {
-      try {
-        client.write(`data: ${payload}\n\n`);
-      } catch {
-        this.clients.delete(client);
-      }
+      try { client.write(`data: ${payload}\n\n`); } catch { this.clients.delete(client); }
     }
   }
 }
