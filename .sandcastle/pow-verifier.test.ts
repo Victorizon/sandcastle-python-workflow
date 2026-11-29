@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import test from "node:test";
 import {
   PowVerdictSchema,
@@ -27,4 +29,11 @@ test("PowVerdictSchema parses verdicts and formatPowEvidenceForReviewer surfaces
   assert.match(formatted, /Failing Synthetic Evidence/u);
   assert.match(formatted, /expected MANUAL_REVIEW/u);
   assert.match(formatPowEvidenceForReviewer(null), /skipped or unavailable/u);
+});
+
+test("pow-verifier uses maxIterations: 1 with Output.object (required by @ai-hero/sandcastle)", () => {
+  const src = readFileSync(path.join(import.meta.dirname, "pow-verifier.ts"), "utf8");
+  assert.equal(/maxIterations:\s*[2-9]/u.test(src), false);
+  const matches = src.match(/maxIterations:\s*1/gu) ?? [];
+  assert.equal(matches.length, 2);
 });
