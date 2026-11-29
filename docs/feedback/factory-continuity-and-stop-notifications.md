@@ -49,3 +49,11 @@ Check the installed runner's structured-output options at startup and verify tha
 - Change the base commit after a checkpoint. The runner reruns affected gates before trusting prior evidence or merging.
 - Stop on a review limit, an infrastructure error, and a merge completion. Each produces one terminal event, visible after dashboard reconnect and available to an authorized status integration.
 - Supply incompatible proof-of-work options. Preflight identifies the configuration problem and reports the check as unavailable.
+
+## Follow-up run stopped at the watchdog limit
+
+A retry resumed work on the remaining prerequisite. Automated checks and four proof-of-work probes passed on the first candidate. Review found that the candidate changed behavior on an edge case. The first fix reduced the diff to 199 lines, and the next review still found open scope and efficiency issues. The following fix grew the diff to 412 lines against a 400-line watchdog limit. The slice was already at maximum split depth, so Factory stopped with `watchdog_limit_reached` and saved the latest attempt on its branch. The four prior merges were preserved, and three downstream slices remained blocked. The ticket appeared as **Needs human**, though the remaining work was a technical recovery step.
+
+Keep the latest attempt and link it to the last completed review, its exact commit, and the open findings. When the watchdog stops an oversized fix, use those findings to propose smaller follow-up slices within a bounded recovery budget. Keep the diff and split limits active. Reuse check results only where the relevant inputs still match, and rerun affected checks before merging.
+
+When automatic recovery runs out, persist and optionally notify the operator of the specific stop reason. Show the saved checkpoint, the blocked dependencies, and the next action in the dashboard. In this case the next action was to split the remaining work and resume from the reviewed candidate.
