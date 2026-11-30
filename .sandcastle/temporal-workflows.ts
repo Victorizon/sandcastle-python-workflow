@@ -101,12 +101,18 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     lastSummary,
   }));
 
-  // 1. Reconcile Git state: reuse verified work only when baseSha + candidateSha still match.
-  const gitState = await activities.reconcileSliceGit(ticket.branch);
+  // 1. Reconcile Git state & upfront Strategic Router check.
+  const gitState = await activities.reconcileSliceGit(ticket.branch, ticket.id);
   if (baseSha && baseSha !== gitState.baseSha) verifiedSha = null;
   baseSha = gitState.baseSha;
   candidateSha = gitState.candidateSha;
   if (verifiedSha && verifiedSha !== candidateSha) verifiedSha = null;
+  if (!candidateSha && gitState.strategicReasons && gitState.strategicReasons.length > 0) {
+    const waitRes = await awaitHumanDecision(
+      `Upfront Strategic Router flagged ${ticket.id}: ${gitState.strategicReasons.join("; ")}`,
+    );
+    if (waitRes) return waitRes;
+  }
 
   // 2. Builder phase (skipped when a valid candidate commit already exists on the branch).
   if (!candidateSha) {
@@ -259,8 +265,16 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     }
 
     phase = "paused_for_human";
-    pendingDecisionReason = `${reason} | Strategist: ${proposal.rationale}`;
+    pendingDecisionReason = `${reason} | Strategist (${proposal.classification}): ${proposal.rationale}`;
     lastSummary = pendingDecisionReason;
+    await activities.notifyOperator({
+      level: "decision_needed",
+      title: `${proposal.classification === "strategic" ? "Strategic" : "Human"} decision needed on ${ticket.id}`,
+      summary: proposal.narrative?.plainEnglishProblem ?? proposal.rationale,
+      sliceId: ticket.id,
+      briefPath: proposal.briefPath,
+      nextAction: `Send signal: npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action ${proposal.recommendedAction}`,
+    });
     pendingDecision = null;
     await condition(() => pendingDecision !== null);
     const decision = pendingDecision!;
@@ -354,42 +368,38 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
           ? `Goal complete: all ${graph.resolvedIds.length} deliverable(s) verified and merged.`
           : `All tickets resolved, but final goal gate failed: ${finalGate.summary}`,
       };
+      await activities.notifyOperator({
+        level: finalGate.passed ? "complete" : "blocked",
+        title: finalGate.passed ? `Goal ${input.goalId} complete` : `Goal ${input.goalId} final gate failed`,
+        summary: state.summary,
+        workflowId: input.goalId,
+      });
       return state;
     }
 
     if (graph.readyIds.length === 0) {
       const outcome = graph.needsHumanIds.length > 0 ? "awaiting_human" : "blocked_by_dependency";
       state = {
-        ...state,
-        outcome,
-        totalTickets: graph.tickets.length,
-        resolvedIds: graph.resolvedIds,
-        activeSliceIds: [],
-        blockedIds: graph.blockedIds,
-        awaitingHumanIds: graph.needsHumanIds,
-        summary:
-          outcome === "awaiting_human"
-            ? `Waiting on human decision for: ${graph.needsHumanIds.join(", ")}`
-            : `No eligible tickets (${graph.blockedIds.length} blocked by dependencies${graph.hasCycles ? ", cycle detected" : ""}).`,
+        ...state, outcome, totalTickets: graph.tickets.length, resolvedIds: graph.resolvedIds,
+        activeSliceIds: [], blockedIds: graph.blockedIds, awaitingHumanIds: graph.needsHumanIds,
+        summary: outcome === "awaiting_human"
+          ? `Waiting on human decision for: ${graph.needsHumanIds.join(", ")}`
+          : `No eligible tickets (${graph.blockedIds.length} blocked${graph.hasCycles ? ", cycle detected" : ""}).`,
       };
+      await activities.notifyOperator({
+        level: outcome === "awaiting_human" ? "decision_needed" : "blocked",
+        title: `Goal ${input.goalId} stopped (${outcome})`, summary: state.summary, workflowId: input.goalId,
+      });
       return state;
     }
 
     wave += 1;
-    const batch = graph.readyIds
-      .slice(0, maxConcurrency)
-      .map((id) => byId.get(id))
-      .filter((t): t is TrackerTicketSnapshot => t !== undefined);
-
+    const batch = graph.readyIds.slice(0, maxConcurrency)
+      .map((id) => byId.get(id)).filter((t): t is TrackerTicketSnapshot => t !== undefined);
     state = {
-      ...state,
-      wave,
-      outcome: "running",
-      totalTickets: graph.tickets.length,
-      resolvedIds: graph.resolvedIds,
-      activeSliceIds: batch.map((t) => t.id),
-      blockedIds: graph.blockedIds,
-      awaitingHumanIds: graph.needsHumanIds,
+      ...state, wave, outcome: "running", totalTickets: graph.tickets.length,
+      resolvedIds: graph.resolvedIds, activeSliceIds: batch.map((t) => t.id),
+      blockedIds: graph.blockedIds, awaitingHumanIds: graph.needsHumanIds,
       summary: `Wave ${wave}: running ${batch.length} slice(s) (${batch.map((t) => t.id).join(", ")})`,
     };
 
@@ -403,39 +413,27 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
       ),
     );
 
-    const readyToMerge = results
-      .filter((r) => r.outcome === "ready_to_merge")
-      .map((r) => byId.get(r.ticketId))
-      .filter((t): t is TrackerTicketSnapshot => t !== undefined);
+    const readyToMerge = results.filter((r) => r.outcome === "ready_to_merge")
+      .map((r) => byId.get(r.ticketId)).filter((t): t is TrackerTicketSnapshot => t !== undefined);
 
     if (readyToMerge.length > 0) {
-      const mergeRes = await activities.mergeAndVerifyBatch({
-        tickets: readyToMerge,
-        imageName: input.imageName,
-        wave,
-      });
+      const mergeRes = await activities.mergeAndVerifyBatch({ tickets: readyToMerge, imageName: input.imageName, wave });
       if (mergeRes.hostOnlyFailure && mergeRes.blockedIds.length > 0) {
+        const details = mergeRes.failureDetails ?? "Host post-merge check failed after Docker review passed.";
         await activities.recordHostFailureHandoff({
-          ticketIds: mergeRes.blockedIds,
-          details: mergeRes.failureDetails ?? "Host post-merge check failed after Docker review passed.",
-          runtimeSignature: mergeRes.runtimeSignature,
+          ticketIds: mergeRes.blockedIds, details, runtimeSignature: mergeRes.runtimeSignature,
         });
-        state = {
-          ...state,
-          lastHostFailure: {
-            details: mergeRes.failureDetails ?? "Host post-merge verification failed.",
-            runtimeSignature: mergeRes.runtimeSignature,
-          },
-        };
+        state = { ...state, lastHostFailure: { details, runtimeSignature: mergeRes.runtimeSignature } };
       }
     }
   }
 
   state = {
-    ...state,
-    outcome: "resumable_pause",
-    activeSliceIds: [],
+    ...state, outcome: "resumable_pause", activeSliceIds: [],
     summary: `Reached wave budget (${maxWaves}). Start or resume next run to continue eligible work.`,
   };
+  await activities.notifyOperator({
+    level: "paused", title: `Goal ${input.goalId} paused at wave ${maxWaves}`, summary: state.summary, workflowId: input.goalId,
+  });
   return state;
 }

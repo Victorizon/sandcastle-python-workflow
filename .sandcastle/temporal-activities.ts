@@ -12,8 +12,9 @@ import { PMDashboard } from "./dashboard.js";
 import { RunTracer } from "./diagnostics.js";
 import { DriftDetectedError } from "./drift-watchdog.js";
 import { mergeAndVerifyBatch as runMergeGate } from "./merge-gate.js";
+import { notifyOperator as dispatchOperatorNotification } from "./notify-operator.js";
 import { formatPowEvidenceForReviewer, runSliceProofOfWork } from "./pow-verifier.js";
-import { commitScratchState } from "./preflight.js";
+import { assessStrategicRisk, commitScratchState } from "./preflight.js";
 import { resolvePythonBin } from "./resilience.js";
 import {
   type PlannedTicket,
@@ -158,7 +159,7 @@ export function createSandcastleActivities(): SandcastleActivities {
       };
     },
 
-    async reconcileSliceGit(branch: string): Promise<GitReconcileResult> {
+    async reconcileSliceGit(branch: string, ticketId?: string): Promise<GitReconcileResult> {
       heartbeat(`reconcile:${branch}`);
       const baseSha = execFileSync("git", ["rev-parse", "--short", "HEAD"], {
         encoding: "utf8",
@@ -167,10 +168,23 @@ export function createSandcastleActivities(): SandcastleActivities {
       const porcelain = execFileSync("git", ["status", "--porcelain"], {
         encoding: "utf8",
       }).trim();
+      let strategicReasons: readonly string[] = [];
+      if (ticketId) {
+        try {
+          const md = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticketId], {
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          strategicReasons = assessStrategicRisk(md).reasons;
+        } catch {
+          // Non-fatal if ticket markdown cannot be read
+        }
+      }
       return {
         baseSha,
         candidateSha,
         hasUncommittedEdits: porcelain.length > 0,
+        strategicReasons,
       };
     },
 
@@ -401,6 +415,10 @@ export function createSandcastleActivities(): SandcastleActivities {
     async runStrategistTriage(params) {
       heartbeat(`strategist:${params.ticket.id}`);
       return runStrategistTriageActivity(params);
+    },
+
+    async notifyOperator(params) {
+      await dispatchOperatorNotification(params);
     },
   };
 }

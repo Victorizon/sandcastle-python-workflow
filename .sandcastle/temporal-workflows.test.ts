@@ -1,9 +1,14 @@
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { Worker } from "@temporalio/worker";
-import { enforceStrategistSafety } from "./temporal-strategist.js";
+import { writeAttentionFile } from "./notify-operator.js";
+import { assessStrategicRisk } from "./preflight.js";
+import { enforceStrategistSafety, writeTopDownDecisionBrief } from "./temporal-strategist.js";
 import type {
   SandcastleActivities,
   TrackerTicketSnapshot,
@@ -93,11 +98,13 @@ function makeStubActivities(
     runFinalGoalGate: async () => ({ passed: true, summary: "All host gates PASS" }),
     recordHostFailureHandoff: async () => {},
     runStrategistTriage: async () => ({
+      classification: "strategic",
       mode: "creative_requires_approval",
       recommendedAction: "approve_diff_exception",
       rationale: "Diff-size-only stop on replay-verified candidate; recommend 1-time exception.",
       creativeSteps: ["Approve diff exception for candidate SHA"],
     }),
+    notifyOperator: async () => {},
     ...overrides,
   };
 }
@@ -374,10 +381,25 @@ test("Temporal goalWorkflow captures Docker vs Host Python runtime signatures on
   }
 });
 
-test("Strategist safety boundary forces creative/zero-budget proposals to pause for human approval", () => {
-  // Even if LLM claims autonomous_safe on a diff exception, safety boundary downgrades it to creative_requires_approval
+test("Strategist safety boundary forces strategic/creative/zero-budget proposals to pause for human approval", () => {
+  // Strategic classification ALWAYS downgrades to creative_requires_approval, even on retry_with_repro!
+  const strategicBlocked = enforceStrategistSafety(
+    {
+      classification: "strategic",
+      mode: "autonomous_safe",
+      recommendedAction: "retry_with_repro",
+      rationale: "Need to decide public contract",
+      reproOrHint: "pick format A or B",
+      creativeSteps: [],
+    },
+    3,
+  );
+  assert.equal(strategicBlocked.mode, "creative_requires_approval");
+
+  // Even if LLM claims autonomous_safe on a diff exception, safety boundary downgrades it
   const downgraded = enforceStrategistSafety(
     {
+      classification: "tactical",
       mode: "autonomous_safe",
       recommendedAction: "approve_diff_exception",
       rationale: "214 lines is close enough",
@@ -387,9 +409,10 @@ test("Strategist safety boundary forces creative/zero-budget proposals to pause 
   );
   assert.equal(downgraded.mode, "creative_requires_approval");
 
-  // Zero budget also forces pause even for retry_with_repro
+  // Zero budget also forces pause even for tactical retry_with_repro
   const zeroBudget = enforceStrategistSafety(
     {
+      classification: "tactical",
       mode: "autonomous_safe",
       recommendedAction: "retry_with_repro",
       rationale: "Try one more time",
@@ -400,9 +423,10 @@ test("Strategist safety boundary forces creative/zero-budget proposals to pause 
   );
   assert.equal(zeroBudget.mode, "creative_requires_approval");
 
-  // Positive budget + retry_with_repro is allowed autonomously
+  // Tactical + positive budget + retry_with_repro is allowed autonomously
   const allowed = enforceStrategistSafety(
     {
+      classification: "tactical",
       mode: "autonomous_safe",
       recommendedAction: "retry_with_repro",
       rationale: "Clear repro",
@@ -412,4 +436,74 @@ test("Strategist safety boundary forces creative/zero-budget proposals to pause 
     2,
   );
   assert.equal(allowed.mode, "autonomous_safe");
+});
+
+test("Upfront Strategic Router, Top-Down Narrative HTML Brief, and Unified Attention Notifier work end-to-end", () => {
+  // 1. Strategic risk detector flags open-decision language and uncited ADR edits
+  const risk1 = assessStrategicRisk("# Ticket\nWe need to decide whether to break the JSON schema (TBD).");
+  assert.equal(risk1.strategic, true);
+  assert.equal(risk1.reasons.length, 1);
+
+  const risk2 = assessStrategicRisk("# Ticket\nUpdate `src/parser.py` per REQ-001 and add unit test.");
+  assert.equal(risk2.strategic, false);
+
+  // 2. Top-Down Narrative Brief HTML renders all 4 sections
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-narrative-"));
+  try {
+    const briefPath = writeTopDownDecisionBrief({
+      ticket: TICKET_1,
+      candidateSha: "abc999",
+      reason: "Contract ambiguity between caller A and caller B",
+      logsDir: tmpDir,
+      proposal: {
+        classification: "strategic",
+        mode: "creative_requires_approval",
+        recommendedAction: "custom_proposal",
+        rationale: "Callers disagree on null handling; human product choice required.",
+        creativeSteps: [],
+        narrative: {
+          mainGoal: "Refactor parser cleanly without breaking downstream reports.",
+          journeyProgress: "1 of 4 slices merged; 2 downstream slices waiting on this decision.",
+          plainEnglishProblem: "Caller A expects empty list on missing field; Caller B expects error.",
+          options: [
+            {
+              label: "Option A (Recommended) — Fail closed with structured error",
+              tradeOff: "Matches ADR-0002; Caller A gets updated in slice 4.",
+              signalAction: "retry_with_hint",
+              hint: "Fail closed on missing field",
+            },
+          ],
+        },
+      },
+    });
+    assert.ok(briefPath && existsSync(briefPath));
+    const html = readFileSync(briefPath, "utf8");
+    assert.match(html, /1\. The Main Goal/u);
+    assert.match(html, /2\. Where We Are in the Journey/u);
+    assert.match(html, /3\. What Happened \(Plain English\)/u);
+    assert.match(html, /4\. Your Options/u);
+    assert.match(html, /Fail closed with structured error/u);
+
+    // 3. Unified Attention Notifier writes ATTENTION_NEEDED.md and clears it on complete
+    const attPath = writeAttentionFile({
+      level: "decision_needed",
+      title: "Strategic decision needed on refactor/01",
+      summary: "Callers disagree on null handling.",
+      sliceId: TICKET_1.id,
+      briefPath,
+      logsDir: tmpDir,
+    });
+    assert.equal(existsSync(attPath), true);
+    assert.match(readFileSync(attPath, "utf8"), /Strategic decision needed/u);
+
+    writeAttentionFile({
+      level: "complete",
+      title: "Goal complete",
+      summary: "All slices merged.",
+      logsDir: tmpDir,
+    });
+    assert.equal(existsSync(attPath), false);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
