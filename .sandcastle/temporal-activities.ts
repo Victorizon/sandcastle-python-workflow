@@ -22,6 +22,7 @@ import {
   parseVerdict,
   runWatchedContainer,
 } from "./slice-container.js";
+import { runStrategistTriageActivity } from "./temporal-strategist.js";
 import type {
   BuilderPhaseResult,
   FindingRecord,
@@ -395,6 +396,11 @@ export function createSandcastleActivities(): SandcastleActivities {
         }
       }
       commitScratchState("chore(temporal): record host-vs-docker runtime mismatch handoff");
+    },
+
+    async runStrategistTriage(params) {
+      heartbeat(`strategist:${params.ticket.id}`);
+      return runStrategistTriageActivity(params);
     },
   };
 }

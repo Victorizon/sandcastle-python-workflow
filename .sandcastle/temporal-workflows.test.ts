@@ -3,6 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { Worker } from "@temporalio/worker";
+import { enforceStrategistSafety } from "./temporal-strategist.js";
 import type {
   SandcastleActivities,
   TrackerTicketSnapshot,
@@ -91,6 +92,12 @@ function makeStubActivities(
     }),
     runFinalGoalGate: async () => ({ passed: true, summary: "All host gates PASS" }),
     recordHostFailureHandoff: async () => {},
+    runStrategistTriage: async () => ({
+      mode: "creative_requires_approval",
+      recommendedAction: "approve_diff_exception",
+      rationale: "Diff-size-only stop on replay-verified candidate; recommend 1-time exception.",
+      creativeSteps: ["Approve diff exception for candidate SHA"],
+    }),
     ...overrides,
   };
 }
@@ -365,4 +372,44 @@ test("Temporal goalWorkflow captures Docker vs Host Python runtime signatures on
   } finally {
     await testEnv.teardown();
   }
+});
+
+test("Strategist safety boundary forces creative/zero-budget proposals to pause for human approval", () => {
+  // Even if LLM claims autonomous_safe on a diff exception, safety boundary downgrades it to creative_requires_approval
+  const downgraded = enforceStrategistSafety(
+    {
+      mode: "autonomous_safe",
+      recommendedAction: "approve_diff_exception",
+      rationale: "214 lines is close enough",
+      creativeSteps: [],
+    },
+    3,
+  );
+  assert.equal(downgraded.mode, "creative_requires_approval");
+
+  // Zero budget also forces pause even for retry_with_repro
+  const zeroBudget = enforceStrategistSafety(
+    {
+      mode: "autonomous_safe",
+      recommendedAction: "retry_with_repro",
+      rationale: "Try one more time",
+      reproOrHint: "fix counter",
+      creativeSteps: [],
+    },
+    0,
+  );
+  assert.equal(zeroBudget.mode, "creative_requires_approval");
+
+  // Positive budget + retry_with_repro is allowed autonomously
+  const allowed = enforceStrategistSafety(
+    {
+      mode: "autonomous_safe",
+      recommendedAction: "retry_with_repro",
+      rationale: "Clear repro",
+      reproOrHint: "fix counter",
+      creativeSteps: [],
+    },
+    2,
+  );
+  assert.equal(allowed.mode, "autonomous_safe");
 });

@@ -133,7 +133,10 @@ npm install
 npm run typecheck
 cd ..
 
-# 3. Build the Python + Codex Docker image with host UID/GID alignment:
+# 3. Install Temporal CLI once (for durable work-tree orchestration + Web UI :8233):
+curl -sSf https://temporal.download/cli.sh | sh
+
+# 4. Build the Python + Codex Docker image with host UID/GID alignment:
 npx --prefix .sandcastle sandcastle docker build-image -f .sandcastle/Dockerfile -t sandcastle:python-codex
 ```
 
@@ -172,8 +175,30 @@ Watch the deterministic outer loop execute:
 
 1. **Interactive Design ONLY (Codex in VS Code):** `$grill-me` (capped at 3 batches) → `$to-spec` → `$to-tickets` → **STOP in chat** and commit `.scratch/` (`git add .scratch && git commit -m "chore: add spec and tickets"`).
    - **Do NOT run `$implement-spec`** for normal work — `$implement-spec` runs on host worktrees and bypasses Docker isolation, DriftWatchdog, PoW Verifier, Fresh Reviewer, atomic rollback, and the Live PM Dashboard (`:4311`).
-2. **Deterministic Execution (Sandcastle Factory in WSL2 terminal):** `npm --prefix .sandcastle run factory` (or `SANDCASTLE_MAX_CYCLES=1 npm --prefix .sandcastle run factory` for 1 cycle).
-3. **Human Review & Compounding:** Inspect `npm --prefix .sandcastle run diagnose` and the saved PM HTML report, log a 5-second rating (`npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework`), then run `$retro` to promote edge cases into fixtures, `scripts/ratchet.py`, or `CODING_STANDARDS.md`.
+2. **Deterministic Execution (Durable Temporal Runner in WSL2 terminal):**
+   - **Recommended (1 command — auto-starts local Temporal server + worker + Work-Tree Web UI at `http://localhost:8233`):**
+     ```bash
+     npm --prefix .sandcastle run temporal:run -- --goal <slug> --concurrency 2
+     ```
+   - When a slice pauses on a **Recovery Strategist** creative proposal, inspect or approve with 1 command:
+     ```bash
+     npm --prefix .sandcastle run temporal:cli -- status <sliceWorkflowId> --slice
+     npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action approve_diff_exception --sha <sha>
+     ```
+   - *(Lightweight 1-shot fallback without Temporal: `npm --prefix .sandcastle run factory`.)*
+3. **Upgrading an Existing Adopted Repo After a Fresh Pull:**
+   ```bash
+   # In your toolbox clone:
+   git pull --ff-only origin main
+
+   # Sync updated harness files into your target repo:
+   cp "$TOOLBOX"/.sandcastle/*.{ts,md,json} "$TARGET/.sandcastle/"
+   cp "$TOOLBOX"/AGENTS.md "$TARGET/AGENTS.md"
+   cp "$TOOLBOX"/scripts/setup.py "$TARGET/scripts/setup.py"
+   cp "$TOOLBOX"/.agents/skills/workflow-coach/SKILL.md "$TARGET/.agents/skills/workflow-coach/SKILL.md"
+   npm --prefix "$TARGET/.sandcastle" install
+   ```
+4. **Human Review & Compounding:** Inspect `npm --prefix .sandcastle run diagnose` and the saved PM HTML report, log a 5-second rating (`npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework`), then run `$retro` to promote edge cases into fixtures, `scripts/ratchet.py`, or `CODING_STANDARDS.md`.
 
 ---
 
