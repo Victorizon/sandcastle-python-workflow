@@ -60,19 +60,74 @@ const StrategistSchema = z.object({
     .optional(),
 });
 
+const STRATEGIC_SIGNAL_RE =
+  /\b(public api|public interface|schema|breaking change|contract|adr-\d+|docs\/adr|ambiguous|unclear spec|trade-?off|disagree|host=.*docker=|python 3\.\d+.*python 3\.\d+)\b/iu;
+
+export interface DeterministicClassification {
+  readonly forcedStrategic: boolean;
+  readonly lockReasons: readonly string[];
+}
+
+/**
+ * Deterministic Tactical-vs-Strategic lock evaluated in code BEFORE the Strategist LLM runs.
+ * If ANY lock fires, the stop is hard-locked as `"strategic"` (always pauses for human approval);
+ * the LLM cannot override a deterministic Strategic lock.
+ */
+export function classifyStopDeterministically(params: {
+  readonly reason: string;
+  readonly openFindings: readonly FindingRecord[];
+  readonly budgetRemaining: number;
+}): DeterministicClassification {
+  const lockReasons: string[] = [];
+  const { reason, openFindings, budgetRemaining } = params;
+
+  if (budgetRemaining <= 0) {
+    lockReasons.push("Lineage recovery budget exhausted (0 remaining).");
+  }
+  if (/\b(tamper|test_guard\.py)\b/iu.test(reason)) {
+    lockReasons.push("Strict test/harness tamper lock triggered.");
+  }
+  if (/diff-size-only/iu.test(reason)) {
+    lockReasons.push("Diff-size-only stop requires an explicit human policy exception or split decision.");
+  }
+  if (/upfront strategic router/iu.test(reason)) {
+    lockReasons.push("Upfront Strategic Router flagged unresolved decision language or contract edits.");
+  }
+  const repeated = openFindings.filter((f) => f.seenCount >= 2);
+  if (repeated.length > 0) {
+    lockReasons.push(
+      `Repeated finding survived prior Fixer pass (${repeated.map((f) => f.id).join(", ")}) — indicates spec/contract gap rather than simple tactical bug.`,
+    );
+  }
+  if (openFindings.length >= 4) {
+    lockReasons.push(`${openFindings.length} simultaneous blocking findings indicate scope/spec mismatch.`);
+  }
+  const combinedText = [reason, ...openFindings.map((f) => `${f.summary} ${f.repro ?? ""}`)].join(" ");
+  const signalMatch = STRATEGIC_SIGNAL_RE.exec(combinedText);
+  if (signalMatch) {
+    lockReasons.push(`Strategic contract/runtime signal detected ("${signalMatch[0]}").`);
+  }
+
+  return { forcedStrategic: lockReasons.length > 0, lockReasons };
+}
+
 export function enforceStrategistSafety(
   raw: z.infer<typeof StrategistSchema>,
   budgetRemaining: number,
+  deterministicLock?: DeterministicClassification,
 ): StrategistProposal {
+  const forcedStrategic = deterministicLock?.forcedStrategic ?? false;
+  const effectiveClassification = forcedStrategic ? "strategic" : raw.classification;
   const safeAutonomousAction =
     raw.recommendedAction === "retry_with_repro" || raw.recommendedAction === "split";
   const allowAutonomous =
-    raw.classification === "tactical" &&
+    !forcedStrategic &&
+    effectiveClassification === "tactical" &&
     raw.mode === "autonomous_safe" &&
     safeAutonomousAction &&
     budgetRemaining > 0;
   return {
-    classification: raw.classification,
+    classification: effectiveClassification,
     mode: allowAutonomous ? "autonomous_safe" : "creative_requires_approval",
     recommendedAction: raw.recommendedAction,
     rationale: raw.rationale,
@@ -107,14 +162,14 @@ export function writeTopDownDecisionBrief(params: {
   const optionBullets =
     nav && nav.options.length > 0
       ? nav.options.map(
-          (o) =>
-            `${o.label} — ${o.tradeOff} (Signal: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action ${o.signalAction}${candidateSha ? ` --sha ${candidateSha}` : ""}${o.hint ? ` --hint "${o.hint}"` : ""}\`)`,
-        )
+        (o) =>
+          `${o.label} — ${o.tradeOff} (Signal: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action ${o.signalAction}${candidateSha ? ` --sha ${candidateSha}` : ""}${o.hint ? ` --hint "${o.hint}"` : ""}\`)`,
+      )
       : [
-          `Accept saved branch: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action approve_as_is${candidateSha ? ` --sha ${candidateSha}` : ""}\``,
-          `Split slice: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action split\``,
-          `Steer with 1-line hint: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action retry_with_hint --hint "..."\``,
-        ];
+        `Accept saved branch: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action approve_as_is${candidateSha ? ` --sha ${candidateSha}` : ""}\``,
+        `Split slice: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action split\``,
+        `Steer with 1-line hint: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action retry_with_hint --hint "..."\``,
+      ];
 
   try {
     return writePmHtmlReport(
@@ -172,9 +227,14 @@ export async function runStrategistTriageActivity(params: {
   const findingsText =
     openFindings.length > 0
       ? openFindings
-          .map((f) => `- [${f.id}] (seen ${f.seenCount}x) ${f.summary}${f.repro ? ` | repro: ${f.repro}` : ""}`)
-          .join("\n")
+        .map((f) => `- [${f.id}] (seen ${f.seenCount}x) ${f.summary}${f.repro ? ` | repro: ${f.repro}` : ""}`)
+        .join("\n")
       : "- (no structured findings recorded)";
+
+  const detLock = classifyStopDeterministically({ reason, openFindings, budgetRemaining });
+  const stopReasonWithLock = detLock.forcedStrategic
+    ? `${reason}\n[DETERMINISTIC STRATEGIC LOCK — MUST PAUSE FOR HUMAN]: ${detLock.lockReasons.join(" | ")}`
+    : reason;
 
   let proposal: StrategistProposal;
   try {
@@ -188,7 +248,7 @@ export async function runStrategistTriageActivity(params: {
         TICKET_TITLE: ticket.title,
         BRANCH: ticket.branch,
         CANDIDATE_SHA: candidateSha ?? "(none)",
-        STOP_REASON: reason,
+        STOP_REASON: stopReasonWithLock,
         BUDGET_REMAINING: String(budgetRemaining),
         OPEN_FINDINGS: findingsText,
         FEATURE_SPEC: readFeatureSpecSnippet(ticket.id),
@@ -196,7 +256,7 @@ export async function runStrategistTriageActivity(params: {
       maxIterations: 1,
       output: Output.object({ tag: "strategy", schema: StrategistSchema, maxRetries: 1 }),
     });
-    proposal = enforceStrategistSafety(run.output, budgetRemaining);
+    proposal = enforceStrategistSafety(run.output, budgetRemaining, detLock);
   } catch (err) {
     proposal = {
       classification: "strategic",

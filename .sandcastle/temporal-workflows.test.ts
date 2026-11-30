@@ -8,7 +8,11 @@ import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { Worker } from "@temporalio/worker";
 import { writeAttentionFile } from "./notify-operator.js";
 import { assessStrategicRisk } from "./preflight.js";
-import { enforceStrategistSafety, writeTopDownDecisionBrief } from "./temporal-strategist.js";
+import {
+  classifyStopDeterministically,
+  enforceStrategistSafety,
+  writeTopDownDecisionBrief,
+} from "./temporal-strategist.js";
 import type {
   SandcastleActivities,
   TrackerTicketSnapshot,
@@ -506,4 +510,65 @@ test("Upfront Strategic Router, Top-Down Narrative HTML Brief, and Unified Atten
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("Deterministic Tactical-vs-Strategic classifier locks repeated findings, tamper, diff-size, and contract signals", () => {
+  // 1. Clean first-time tactical finding with remaining budget -> NOT forced strategic
+  const clean = classifyStopDeterministically({
+    reason: "Review round 1 found missing null guard",
+    openFindings: [{ id: "null-guard", summary: "Empty list raises IndexError", seenCount: 1 }],
+    budgetRemaining: 2,
+  });
+  assert.equal(clean.forcedStrategic, false);
+
+  // 2. Same finding seen twice (survived a Fixer pass) -> hard-locked strategic!
+  const repeated = classifyStopDeterministically({
+    reason: "Review round 2 failed",
+    openFindings: [{ id: "null-guard", summary: "Empty list raises IndexError", seenCount: 2 }],
+    budgetRemaining: 2,
+  });
+  assert.equal(repeated.forcedStrategic, true);
+  assert.match(repeated.lockReasons[0] ?? "", /Repeated finding/u);
+
+  // Even if LLM says tactical + autonomous_safe, deterministic lock overrides it!
+  const overridden = enforceStrategistSafety(
+    {
+      classification: "tactical",
+      mode: "autonomous_safe",
+      recommendedAction: "retry_with_repro",
+      rationale: "Try fixing again",
+      reproOrHint: "check empty list",
+      creativeSteps: [],
+    },
+    2,
+    repeated,
+  );
+  assert.equal(overridden.classification, "strategic");
+  assert.equal(overridden.mode, "creative_requires_approval");
+
+  // 3. Tamper lock, diff-size-only, >= 4 findings, and contract/runtime mismatch all hard-lock strategic
+  assert.equal(
+    classifyStopDeterministically({
+      reason: "Blocked by test_guard.py tamper lock",
+      openFindings: [],
+      budgetRemaining: 3,
+    }).forcedStrategic,
+    true,
+  );
+  assert.equal(
+    classifyStopDeterministically({
+      reason: "Diff-size-only review stop on abc1234",
+      openFindings: [],
+      budgetRemaining: 3,
+    }).forcedStrategic,
+    true,
+  );
+  assert.equal(
+    classifyStopDeterministically({
+      reason: "Review failed",
+      openFindings: [{ id: "schema-break", summary: "Changes public API schema", seenCount: 1 }],
+      budgetRemaining: 3,
+    }).forcedStrategic,
+    true,
+  );
 });
