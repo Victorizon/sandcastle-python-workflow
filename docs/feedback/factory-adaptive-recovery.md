@@ -68,3 +68,5 @@ On the project view, show deliverable tickets in dependency order, completed tic
 | Finish a slice with remaining eligible work, hit a run budget, or exhaust the eligible queue | The dashboard respectively shows the next slice, a resumable pause, or the blocking dependency. The goal completes only when every required deliverable and the final gate are complete. |
 
 Useful measures for a rollout include operator interventions per ten merged slices, the share of restarts that resume at the correct phase, redundant worker phases after restart, and how often each stop reason recurs. Track time from first stop to verified merge separately from the original implementation time.
+
+The [Temporal follow-up](temporal-pause-visibility-and-recovery-metrics.md) covers paused-slice visibility and the measured repair and Strategist workload.
