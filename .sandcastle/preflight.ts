@@ -93,6 +93,32 @@ export function assessTicketSizeRisk(
   return { oversized: reasons.length > 0, criteriaCount, fileRefCount, nonEmptyLines, reasons };
 }
 
+export interface StrategicRiskAssessment {
+  readonly strategic: boolean;
+  readonly reasons: readonly string[];
+}
+
+const STRATEGIC_DECISION_PHRASES =
+  /\b(TBD|to be decided|open question|decide whether|choose between|not sure whether|needs architectural decision)\b/iu;
+
+/**
+ * Deterministic upfront Tactical-vs-Strategic router check.
+ * Flags tickets that hide unresolved design/architectural choices BEFORE booting Builder.
+ */
+export function assessStrategicRisk(ticketMarkdown: string): StrategicRiskAssessment {
+  const reasons: string[] = [];
+  const phraseMatch = STRATEGIC_DECISION_PHRASES.exec(ticketMarkdown);
+  if (phraseMatch) {
+    reasons.push(`Contains unresolved decision phrase ("${phraseMatch[0]}") — resolve strategically before coding`);
+  }
+  const touchesContracts = /\b(docs\/adr\/|GLOSSARY\.md|CODING_STANDARDS\.md)\b/u.test(ticketMarkdown);
+  const citesSpecOrAdr = /\b(REQ-\d+|INV-\d+|ADR-\d+)\b/u.test(ticketMarkdown);
+  if (touchesContracts && !citesSpecOrAdr) {
+    reasons.push("Modifies architectural contract docs (ADR/GLOSSARY/CODING_STANDARDS) without citing an approved REQ/ADR ID");
+  }
+  return { strategic: reasons.length > 0, reasons };
+}
+
 export const REPO_MUTATION_LOCK = ".run.lock";
 
 /**

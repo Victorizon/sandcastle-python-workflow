@@ -9,6 +9,7 @@ import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { formatEndOfRunFooter } from "./coach.js";
 import { computeAgentTrustScore, loadHumanRatings, scoreFactoryRunConfidence } from "./confidence.js";
 import type { PMDashboard } from "./dashboard.js";
+import { notifyOperator } from "./notify-operator.js";
 import { writePmHtmlReport } from "./pm-report.js";
 import { formatPowEvidenceForReviewer, runMergeProofOfWork } from "./pow-verifier.js";
 import { rollbackToCommitClean } from "./preflight.js";
@@ -373,6 +374,12 @@ export function finalizeFactoryReport(dashboard: PMDashboard): void {
   });
   const outcome = finalState.runStatus === "complete" ? "complete" : "blocked";
   dashboard.emitTerminal(outcome, finalState.headline, htmlPath);
+  void notifyOperator({
+    level: outcome === "complete" ? "complete" : "blocked",
+    title: outcome === "complete" ? "Sandcastle Factory run complete" : "Sandcastle Factory stopped — attention needed",
+    summary: finalState.headline,
+    briefPath: htmlPath,
+  });
   console.log(
     `Confidence: ${conf.overall.score}/100 (${conf.overall.badge})\nPM HTML report saved to: ${htmlPath}` +
       formatEndOfRunFooter({ kind: "factory", reportPath: htmlPath }),

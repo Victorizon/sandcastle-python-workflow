@@ -11,6 +11,7 @@ import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { type PMDashboard, STOP_REASON_LABELS, type StopReason, summarizeAgentEventForPm } from "./dashboard.js";
 import type { RunTracer } from "./diagnostics.js";
 import { DriftDetectedError, type DriftKind, DriftWatchdog, parseGitNumstat } from "./drift-watchdog.js";
+import { notifyOperator } from "./notify-operator.js";
 import { commitScratchState } from "./preflight.js";
 import { withTransientRetry } from "./resilience.js";
 
@@ -132,6 +133,13 @@ export function escalateTicketToHuman(
     level: "error",
     headline: stopBadge ? `Stopped slice (${stopBadge})` : "Escalated slice to human attention",
     detail: fullReason,
+  });
+  void notifyOperator({
+    level: "decision_needed",
+    title: stopBadge ? `Slice ${ticketId} stopped (${stopBadge})` : `Slice ${ticketId} needs human decision`,
+    summary: fullReason,
+    sliceId: ticketId,
+    nextAction: meta?.nextAction,
   });
   try {
     execFileSync(pythonBin, ["scripts/local_tracker.py", "comment", ticketId, "--body", fullReason], {

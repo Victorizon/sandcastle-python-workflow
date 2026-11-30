@@ -56,7 +56,22 @@ export interface RuntimeSignature {
   readonly dockerPython: string;
 }
 
+export interface DecisionOption {
+  readonly label: string;
+  readonly tradeOff: string;
+  readonly signalAction: HumanDecisionAction;
+  readonly hint?: string;
+}
+
+export interface DecisionNarrative {
+  readonly mainGoal: string;
+  readonly journeyProgress: string;
+  readonly plainEnglishProblem: string;
+  readonly options: readonly DecisionOption[];
+}
+
 export interface StrategistProposal {
+  readonly classification: "tactical" | "strategic";
   readonly mode: "autonomous_safe" | "creative_requires_approval";
   readonly recommendedAction:
     | "retry_with_repro"
@@ -67,6 +82,8 @@ export interface StrategistProposal {
   readonly rationale: string;
   readonly reproOrHint?: string;
   readonly creativeSteps: readonly string[];
+  readonly narrative?: DecisionNarrative;
+  readonly briefPath?: string | null;
 }
 
 export interface TrackerTicketSnapshot {
@@ -91,6 +108,7 @@ export interface GitReconcileResult {
   readonly baseSha: string;
   readonly candidateSha: string | null;
   readonly hasUncommittedEdits: boolean;
+  readonly strategicReasons?: readonly string[];
 }
 
 export interface BuilderPhaseResult {
@@ -202,7 +220,7 @@ export interface GoalStateSnapshot {
 
 export interface SandcastleActivities {
   loadTrackerGraph(): Promise<TrackerGraphSnapshot>;
-  reconcileSliceGit(branch: string): Promise<GitReconcileResult>;
+  reconcileSliceGit(branch: string, ticketId?: string): Promise<GitReconcileResult>;
   runBuilderPhase(params: {
     ticket: TrackerTicketSnapshot;
     imageName: string;
@@ -254,6 +272,15 @@ export interface SandcastleActivities {
     openFindings: readonly FindingRecord[];
     budgetRemaining: number;
   }): Promise<StrategistProposal>;
+  notifyOperator(params: {
+    level: "decision_needed" | "complete" | "blocked" | "paused";
+    title: string;
+    summary: string;
+    sliceId?: string;
+    workflowId?: string;
+    briefPath?: string | null;
+    nextAction?: string;
+  }): Promise<void>;
 }
 
 export function mergeFindings(
