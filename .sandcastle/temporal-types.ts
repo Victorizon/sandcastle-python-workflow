@@ -156,10 +156,20 @@ export interface MergeBatchResult {
   readonly runtimeSignature?: RuntimeSignature;
 }
 
+export interface SlicePhaseEvent {
+  readonly childWorkflowId: string;
+  readonly ticketId: string;
+  readonly seq: number;
+  readonly phase: SlicePhase;
+  readonly pendingDecisionReason?: string | null;
+  readonly briefPath?: string | null;
+}
+
 export interface SliceWorkflowInput {
   readonly ticket: TrackerTicketSnapshot;
   readonly imageName: string;
   readonly lineageBudget: number;
+  readonly parentWorkflowId?: string;
   readonly initialBaseSha?: string;
   readonly initialVerifiedSha?: string | null;
   readonly initialFindings?: readonly FindingRecord[];

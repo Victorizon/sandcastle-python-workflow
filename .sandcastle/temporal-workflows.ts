@@ -13,8 +13,10 @@ import {
   defineQuery,
   defineSignal,
   executeChild,
+  getExternalWorkflowHandle,
   proxyActivities,
   setHandler,
+  workflowInfo,
 } from "@temporalio/workflow";
 import {
   type FindingRecord,
@@ -22,6 +24,8 @@ import {
   type GoalWorkflowInput,
   type HumanDecision,
   type SandcastleActivities,
+  type SlicePhase,
+  type SlicePhaseEvent,
   type SliceStateSnapshot,
   type SliceWorkflowInput,
   type SliceWorkflowResult,
@@ -32,6 +36,7 @@ import {
 } from "./temporal-types.js";
 
 export const humanDecisionSignal = defineSignal<[HumanDecision]>("humanDecision");
+export const slicePhaseChangedSignal = defineSignal<[SlicePhaseEvent]>("slicePhaseChanged");
 export const pauseGoalSignal = defineSignal("pauseGoal");
 export const resumeGoalSignal = defineSignal("resumeGoal");
 
@@ -63,8 +68,20 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
   let pendingDecisionReason: string | null = null;
   let strategistProposal: StrategistProposal | null = null;
   let reviewRoundsUsed = 0;
+  let phaseSeq = 0;
   let phase: SliceStateSnapshot["phase"] = "reconcile";
   let lastSummary = `Starting slice ${ticket.id}`;
+
+  const notifyParentPhase = async (nextPhase: SlicePhase, reason?: string | null, briefPath?: string | null): Promise<void> => {
+    if (!input.parentWorkflowId) return;
+    phaseSeq += 1;
+    try {
+      await getExternalWorkflowHandle(input.parentWorkflowId).signal(slicePhaseChangedSignal, {
+        childWorkflowId: workflowInfo().workflowId, ticketId: ticket.id, seq: phaseSeq,
+        phase: nextPhase, pendingDecisionReason: reason, briefPath,
+      });
+    } catch { /* Parent may have closed or not exist in standalone tests */ }
+  };
 
   const finish = (
     outcome: SliceWorkflowResult["outcome"],
@@ -80,25 +97,12 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     openFindings: findings,
   });
 
-  setHandler(humanDecisionSignal, (decision) => {
-    pendingDecision = decision;
-  });
+  setHandler(humanDecisionSignal, (decision) => { pendingDecision = decision; });
   setHandler(getSliceStateQuery, () => ({
-    ticketId: ticket.id,
-    title: ticket.title,
-    branch: ticket.branch,
-    phase,
-    baseSha,
-    candidateSha,
-    verifiedSha,
-    powStatus,
-    reviewRoundsUsed,
-    lineageBudgetRemaining: budgetRemaining,
-    openFindings,
-    softDiffWarning,
-    pendingDecisionReason,
-    strategistProposal,
-    lastSummary,
+    ticketId: ticket.id, title: ticket.title, branch: ticket.branch, phase,
+    baseSha, candidateSha, verifiedSha, powStatus, reviewRoundsUsed,
+    lineageBudgetRemaining: budgetRemaining, openFindings, softDiffWarning,
+    pendingDecisionReason, strategistProposal, lastSummary,
   }));
 
   // 1. Reconcile Git state & upfront Strategic Router check.
@@ -119,10 +123,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     phase = "implement";
     lastSummary = "Running isolated Builder container";
     const buildRes = await activities.runBuilderPhase({
-      ticket,
-      imageName,
-      hint: input.initialHint,
-      findings: openFindings,
+      ticket, imageName, hint: input.initialHint, findings: openFindings,
     });
     if (buildRes.decomposed) {
       phase = "decomposed";
@@ -131,9 +132,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     candidateSha = buildRes.candidateSha;
     softDiffWarning = buildRes.softDiffWarning;
     if (!buildRes.ok && !(buildRes.savedCommitOnToolCap && candidateSha)) {
-      const waitRes = await awaitHumanDecision(
-        buildRes.failureReason ?? "Builder stopped without a verified candidate.",
-      );
+      const waitRes = await awaitHumanDecision(buildRes.failureReason ?? "Builder stopped without a verified candidate.");
       if (waitRes) return waitRes;
     }
   }
@@ -244,7 +243,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     });
     strategistProposal = proposal;
     if (proposal.mode === "autonomous_safe" && budgetRemaining > 0) {
-      if (proposal.recommendedAction === "split") {
+      if (proposal.recommendedAction === "split" && ticket.splitDepth < 2) {
         phase = "split";
         const splitRes = await activities.runSplitPhase({
           ticket, imageName, reason: proposal.reproOrHint ?? proposal.rationale,
@@ -267,13 +266,13 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     phase = "paused_for_human";
     pendingDecisionReason = `${reason} | Strategist (${proposal.classification}): ${proposal.rationale}`;
     lastSummary = pendingDecisionReason;
+    await notifyParentPhase("paused_for_human", pendingDecisionReason, proposal.briefPath);
     await activities.notifyOperator({
       level: "decision_needed",
       title: `${proposal.classification === "strategic" ? "Strategic" : "Human"} decision needed on ${ticket.id}`,
       summary: proposal.narrative?.plainEnglishProblem ?? proposal.rationale,
-      sliceId: ticket.id,
-      briefPath: proposal.briefPath,
-      nextAction: `Send signal: npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action ${proposal.recommendedAction}`,
+      sliceId: ticket.id, briefPath: proposal.briefPath,
+      nextAction: `Send signal: npm --prefix .sandcastle run temporal:cli -- signal ${workflowInfo().workflowId} --action ${proposal.recommendedAction}`,
     });
     pendingDecision = null;
     await condition(() => pendingDecision !== null);
@@ -281,6 +280,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     pendingDecision = null;
     pendingDecisionReason = null;
     strategistProposal = null;
+    await notifyParentPhase("fix");
 
     if (decision.action === "approve_as_is" || decision.action === "approve_diff_exception") {
       if (decision.approvedSha && candidateSha && decision.approvedSha !== candidateSha) {
@@ -318,27 +318,32 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
   const lineageBudget = Math.max(2, input.lineageBudget ?? 4);
   let paused = false;
   let wave = 0;
+  let waveBatchIds: string[] = [];
+  let trackerNeedsHumanIds: string[] = [];
+  const childSeq = new Map<string, number>();
+  const pausedChildren = new Set<string>();
   let state: GoalStateSnapshot = {
-    goalId: input.goalId,
-    outcome: "running",
-    wave: 0,
-    paused: false,
-    totalTickets: 0,
-    resolvedIds: [],
-    activeSliceIds: [],
-    blockedIds: [],
-    awaitingHumanIds: [],
-    lastHostFailure: null,
-    summary: "Initializing goal workflow...",
+    goalId: input.goalId, outcome: "running", wave: 0, paused: false, totalTickets: 0,
+    resolvedIds: [], activeSliceIds: [], blockedIds: [], awaitingHumanIds: [],
+    lastHostFailure: null, summary: "Initializing goal workflow...",
   };
 
-  setHandler(pauseGoalSignal, () => {
-    paused = true;
-    state = { ...state, paused: true };
-  });
-  setHandler(resumeGoalSignal, () => {
-    paused = false;
-    state = { ...state, paused: false };
+  setHandler(pauseGoalSignal, () => { paused = true; state = { ...state, paused: true }; });
+  setHandler(resumeGoalSignal, () => { paused = false; state = { ...state, paused: false }; });
+  setHandler(slicePhaseChangedSignal, (ev) => {
+    if ((childSeq.get(ev.childWorkflowId) ?? 0) >= ev.seq) return;
+    childSeq.set(ev.childWorkflowId, ev.seq);
+    if (ev.phase === "paused_for_human") pausedChildren.add(ev.ticketId);
+    else pausedChildren.delete(ev.ticketId);
+    const active = waveBatchIds.filter((id) => !pausedChildren.has(id));
+    const awaiting = [...new Set([...trackerNeedsHumanIds, ...pausedChildren])];
+    const outcome = active.length === 0 && pausedChildren.size > 0 ? "awaiting_human" : "running";
+    state = {
+      ...state, outcome, activeSliceIds: active, awaitingHumanIds: awaiting,
+      summary: outcome === "awaiting_human"
+        ? `Waiting for human approval on: ${[...pausedChildren].join(", ")}`
+        : `Wave ${wave}: active (${active.join(", ") || "none"})${pausedChildren.size > 0 ? ` | waiting (${[...pausedChildren].join(", ")})` : ""}`,
+    };
   });
   setHandler(getGoalStateQuery, () => state);
 
@@ -396,22 +401,28 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
     wave += 1;
     const batch = graph.readyIds.slice(0, maxConcurrency)
       .map((id) => byId.get(id)).filter((t): t is TrackerTicketSnapshot => t !== undefined);
+    waveBatchIds = batch.map((t) => t.id);
+    trackerNeedsHumanIds = [...graph.needsHumanIds];
+    pausedChildren.clear();
     state = {
       ...state, wave, outcome: "running", totalTickets: graph.tickets.length,
-      resolvedIds: graph.resolvedIds, activeSliceIds: batch.map((t) => t.id),
+      resolvedIds: graph.resolvedIds, activeSliceIds: waveBatchIds,
       blockedIds: graph.blockedIds, awaitingHumanIds: graph.needsHumanIds,
-      summary: `Wave ${wave}: running ${batch.length} slice(s) (${batch.map((t) => t.id).join(", ")})`,
+      summary: `Wave ${wave}: running ${batch.length} slice(s) (${waveBatchIds.join(", ")})`,
     };
 
+    const parentId = workflowInfo().workflowId;
     const results = await Promise.all(
       batch.map((ticket) =>
         executeChild(sliceWorkflow, {
           workflowId: `${input.goalId}-w${wave}-${ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-")}`,
-          args: [{ ticket, imageName: input.imageName, lineageBudget }],
+          args: [{ ticket, imageName: input.imageName, lineageBudget, parentWorkflowId: parentId }],
           parentClosePolicy: ParentClosePolicy.ABANDON,
         }),
       ),
     );
+    waveBatchIds = [];
+    pausedChildren.clear();
 
     const readyToMerge = results.filter((r) => r.outcome === "ready_to_merge")
       .map((r) => byId.get(r.ticketId)).filter((t): t is TrackerTicketSnapshot => t !== undefined);

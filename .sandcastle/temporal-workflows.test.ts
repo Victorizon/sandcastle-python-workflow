@@ -18,6 +18,7 @@ import type {
   TrackerTicketSnapshot,
 } from "./temporal-types.js";
 import {
+  getGoalStateQuery,
   getSliceStateQuery,
   goalWorkflow,
   humanDecisionSignal,
@@ -571,4 +572,103 @@ test("Deterministic Tactical-vs-Strategic classifier locks repeated findings, ta
     }).forcedStrategic,
     true,
   );
+
+  // 4. Split proposed at max splitDepth (2) is downgraded to creative_requires_approval
+  const doomedSplit = enforceStrategistSafety(
+    {
+      classification: "tactical",
+      mode: "autonomous_safe",
+      recommendedAction: "split",
+      rationale: "Split into smaller slices",
+      creativeSteps: [],
+    },
+    3,
+    undefined,
+    2,
+  );
+  assert.equal(doomedSplit.mode, "creative_requires_approval");
+  assert.match(doomedSplit.rationale, /Auto-split depth 2\/2 already reached/u);
+});
+
+test("PR #56: Child pause projects into parent goalWorkflow (awaitingHumanIds) and doomed auto-split is never dispatched", async () => {
+  const testEnv = await TestWorkflowEnvironment.createTimeSkipping();
+  try {
+    const resolved = new Set<string>();
+    let splitCalls = 0;
+    const depth2Ticket: TrackerTicketSnapshot = { ...TICKET_1, splitDepth: 2 };
+
+    const activities = makeStubActivities({
+      loadTrackerGraph: async () => ({
+        tickets: [{ ...depth2Ticket, status: resolved.has(depth2Ticket.id) ? "resolved" : "open" }],
+        readyIds: resolved.has(depth2Ticket.id) ? [] : [depth2Ticket.id],
+        blockedIds: [],
+        resolvedIds: [...resolved],
+        needsHumanIds: [],
+        hasCycles: false,
+      }),
+      runReviewPhase: async () => ({
+        approved: false,
+        postCheckPassed: true,
+        summary: "Diff is 214 lines vs 200-line target.",
+        findings: [{ id: "diff-214", summary: "214 lines exceeds 200 target", seenCount: 1 }],
+        diffSizeOnly: true,
+      }),
+      runStrategistTriage: async () => ({
+        // Even if Strategist attempts autonomous_safe split at depth 2, workflow MUST NOT call runSplitPhase!
+        classification: "tactical",
+        mode: "autonomous_safe",
+        recommendedAction: "split",
+        rationale: "Needs split",
+        creativeSteps: [],
+      }),
+      runSplitPhase: async () => {
+        splitCalls += 1;
+        return { decomposed: false, summary: "Split depth exceeded" };
+      },
+      mergeAndVerifyBatch: async ({ tickets }) => {
+        for (const t of tickets) resolved.add(t.id);
+        return { shippedIds: tickets.map((t) => t.id), blockedIds: [], rolledBack: false, hostOnlyFailure: false };
+      },
+    });
+
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-pr56-projection",
+      workflowsPath: WORKFLOWS_PATH,
+      activities,
+    });
+
+    const finalGoal = await worker.runUntil(async () => {
+      const goalHandle = await testEnv.client.workflow.start(goalWorkflow, {
+        taskQueue: "test-pr56-projection",
+        workflowId: "goal-pr56-1",
+        args: [{ goalId: "goal-pr56-1", imageName: "img", maxConcurrency: 1, maxWaves: 3 }],
+      });
+
+      // Wait for child to pause AND project awaiting_human into the parent goal query!
+      let goalState = await goalHandle.query(getGoalStateQuery);
+      for (let i = 0; i < 60 && goalState.outcome !== "awaiting_human"; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        goalState = await goalHandle.query(getGoalStateQuery);
+      }
+      assert.equal(goalState.outcome, "awaiting_human");
+      assert.deepEqual(goalState.activeSliceIds, []);
+      assert.deepEqual(goalState.awaitingHumanIds, ["refactor/01"]);
+      assert.equal(splitCalls, 0); // Doomed split activity was NEVER dispatched!
+
+      // Approve the paused child -> parent transitions back to running and completes goal!
+      const childHandle = testEnv.client.workflow.getHandle("goal-pr56-1-w1-refactor-01");
+      await childHandle.signal(humanDecisionSignal, {
+        action: "approve_diff_exception",
+        approvedSha: "cand222",
+      });
+      return goalHandle.result();
+    });
+
+    assert.equal(finalGoal.outcome, "goal_complete");
+    assert.deepEqual(finalGoal.resolvedIds, ["refactor/01"]);
+    assert.equal(splitCalls, 0);
+  } finally {
+    await testEnv.teardown();
+  }
 });

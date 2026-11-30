@@ -111,26 +111,33 @@ export function classifyStopDeterministically(params: {
   return { forcedStrategic: lockReasons.length > 0, lockReasons };
 }
 
+export const MAX_AUTO_SPLIT_DEPTH = 2;
+
 export function enforceStrategistSafety(
   raw: z.infer<typeof StrategistSchema>,
   budgetRemaining: number,
   deterministicLock?: DeterministicClassification,
+  splitDepth = 0,
 ): StrategistProposal {
   const forcedStrategic = deterministicLock?.forcedStrategic ?? false;
-  const effectiveClassification = forcedStrategic ? "strategic" : raw.classification;
+  const splitCapBlocked = raw.recommendedAction === "split" && splitDepth >= MAX_AUTO_SPLIT_DEPTH;
+  const effectiveClassification = forcedStrategic || splitCapBlocked ? "strategic" : raw.classification;
   const safeAutonomousAction =
-    raw.recommendedAction === "retry_with_repro" || raw.recommendedAction === "split";
+    raw.recommendedAction === "retry_with_repro" || (raw.recommendedAction === "split" && !splitCapBlocked);
   const allowAutonomous =
     !forcedStrategic &&
     effectiveClassification === "tactical" &&
     raw.mode === "autonomous_safe" &&
     safeAutonomousAction &&
     budgetRemaining > 0;
+  const rationale = splitCapBlocked
+    ? `${raw.rationale} (Auto-split depth ${splitDepth}/${MAX_AUTO_SPLIT_DEPTH} already reached — operator approval required.)`
+    : raw.rationale;
   return {
     classification: effectiveClassification,
     mode: allowAutonomous ? "autonomous_safe" : "creative_requires_approval",
     recommendedAction: raw.recommendedAction,
-    rationale: raw.rationale,
+    rationale,
     reproOrHint: raw.reproOrHint,
     creativeSteps: raw.creativeSteps,
     narrative: raw.narrative,
@@ -256,7 +263,7 @@ export async function runStrategistTriageActivity(params: {
       maxIterations: 1,
       output: Output.object({ tag: "strategy", schema: StrategistSchema, maxRetries: 1 }),
     });
-    proposal = enforceStrategistSafety(run.output, budgetRemaining, detLock);
+    proposal = enforceStrategistSafety(run.output, budgetRemaining, detLock, ticket.splitDepth);
   } catch (err) {
     proposal = {
       classification: "strategic",
