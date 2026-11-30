@@ -13,9 +13,11 @@ import {
   enforceStrategistSafety,
   writeTopDownDecisionBrief,
 } from "./temporal-strategist.js";
-import type {
-  SandcastleActivities,
-  TrackerTicketSnapshot,
+import {
+  type SandcastleActivities,
+  type TrackerTicketSnapshot,
+  extractTicketLineBudget,
+  isDiffSizeOnlyVerdict,
 } from "./temporal-types.js";
 import {
   getGoalStateQuery,
@@ -671,4 +673,54 @@ test("PR #56: Child pause projects into parent goalWorkflow (awaitingHumanIds) a
   } finally {
     await testEnv.teardown();
   }
+});
+
+test("Issue #59: source-line citations never trigger diffSizeOnly; actual over-budget size-only does; mixed verdicts stay tactical", () => {
+  const budget = extractTicketLineBudget("## Target\nKeep diff fewer than 200 changed lines.", 400);
+  assert.equal(budget, 200);
+
+  // 1. Source-line citation on an in-budget diff (199 <= 200) -> NOT diffSizeOnly!
+  const sourceLineCitation = isDiffSizeOnlyVerdict({
+    findings: [
+      {
+        id: "parser-line-17",
+        summary: "parser.py line 17 incorrectly attributes this warning to the previous record",
+        seenCount: 1,
+      },
+    ],
+    postCheckPassed: true,
+    measuredRawLines: 199,
+    measuredWeightedLines: 140,
+    lineBudget: budget,
+  });
+  assert.equal(sourceLineCitation, false);
+
+  // 2. Actual diff-size-only finding on an over-budget diff (214 > 200) -> diffSizeOnly!
+  const realSizeStop = isDiffSizeOnlyVerdict({
+    findings: [
+      {
+        id: "diff-214",
+        summary: "214 lines exceeds under-200 target",
+        seenCount: 1,
+      },
+    ],
+    postCheckPassed: true,
+    measuredRawLines: 214,
+    measuredWeightedLines: 180,
+    lineBudget: budget,
+  });
+  assert.equal(realSizeStop, true);
+
+  // 3. Mixed size + correctness verdict -> NOT diffSizeOnly (never bypass correctness finding!)
+  const mixedVerdict = isDiffSizeOnlyVerdict({
+    findings: [
+      { id: "diff-214", summary: "214 lines exceeds under-200 target", seenCount: 1 },
+      { id: "null-bug", summary: "Missing diagnostic count on empty record", seenCount: 1 },
+    ],
+    postCheckPassed: true,
+    measuredRawLines: 214,
+    measuredWeightedLines: 180,
+    lineBudget: budget,
+  });
+  assert.equal(mixedVerdict, false);
 });

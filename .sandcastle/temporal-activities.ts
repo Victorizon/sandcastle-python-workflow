@@ -10,7 +10,7 @@ import { Context } from "@temporalio/activity";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { PMDashboard } from "./dashboard.js";
 import { RunTracer } from "./diagnostics.js";
-import { DriftDetectedError } from "./drift-watchdog.js";
+import { DEFAULT_DRIFT_CONFIG, DriftDetectedError, parseGitNumstat } from "./drift-watchdog.js";
 import { mergeAndVerifyBatch as runMergeGate } from "./merge-gate.js";
 import { notifyOperator as dispatchOperatorNotification } from "./notify-operator.js";
 import { formatPowEvidenceForReviewer, runSliceProofOfWork } from "./pow-verifier.js";
@@ -24,18 +24,20 @@ import {
   runWatchedContainer,
 } from "./slice-container.js";
 import { runStrategistTriageActivity } from "./temporal-strategist.js";
-import type {
-  BuilderPhaseResult,
-  FindingRecord,
-  GitReconcileResult,
-  MergeBatchResult,
-  PowPhaseResult,
-  ReviewPhaseResult,
-  RuntimeSignature,
-  SandcastleActivities,
-  TrackerGraphSnapshot,
-  TrackerTicketSnapshot,
-  VerifyPhaseResult,
+import {
+  type BuilderPhaseResult,
+  type FindingRecord,
+  type GitReconcileResult,
+  type MergeBatchResult,
+  type PowPhaseResult,
+  type ReviewPhaseResult,
+  type RuntimeSignature,
+  type SandcastleActivities,
+  type TrackerGraphSnapshot,
+  type TrackerTicketSnapshot,
+  type VerifyPhaseResult,
+  extractTicketLineBudget,
+  isDiffSizeOnlyVerdict,
 } from "./temporal-types.js";
 
 function heartbeat(detail: string): void {
@@ -290,20 +292,37 @@ export function createSandcastleActivities(): SandcastleActivities {
       const postCheck = await reviewSandbox.exec(
         "python scripts/check.py && python scripts/adversarial_scan.py --base main",
       );
+      const numstatRes = await reviewSandbox.exec("git diff --numstat main..HEAD");
+      const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(numstatRes.stdout);
+      let lineBudget = DEFAULT_DRIFT_CONFIG.maxDiffLines;
+      try {
+        const md = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticket.id], {
+          encoding: "utf8",
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        lineBudget = extractTicketLineBudget(md, DEFAULT_DRIFT_CONFIG.maxDiffLines);
+      } catch { /* fallback to default drift budget */ }
       const verdict = parseVerdict(review.stdout);
       const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => ({
         id: normalizeFindingId(issue),
         summary: issue,
         seenCount: 1,
       }));
-      const diffSizeOnly =
-        findings.length === 1 &&
-        /\b(diff|line|lines|size|under-\d+)\b/iu.test(findings[0]!.summary) &&
-        postCheck.exitCode === 0;
+      const diffSizeOnly = isDiffSizeOnlyVerdict({
+        findings,
+        postCheckPassed: postCheck.exitCode === 0,
+        measuredRawLines: rawLines,
+        measuredWeightedLines: weightedLines,
+        lineBudget,
+      });
+      const baseSummary = verdict?.summary ?? "Reviewer returned no structured verdict.";
+      const summary = diffSizeOnly
+        ? `${baseSummary} (measured: ${rawLines} raw / ${weightedLines} weighted lines across ${diffFiles} file(s) vs limit ${lineBudget})`
+        : baseSummary;
       return {
         approved: Boolean(verdict?.approved),
         postCheckPassed: postCheck.exitCode === 0,
-        summary: verdict?.summary ?? "Reviewer returned no structured verdict.",
+        summary,
         findings,
         diffSizeOnly,
       };
