@@ -14,14 +14,21 @@
     "trust": "tsx trust.ts",
     "coach": "tsx coach.ts",
     "diagnose": "tsx diagnostics.ts",
+    "temporal:worker": "tsx temporal-worker.ts",
+    "temporal:cli": "tsx temporal-cli.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"*.test.ts\""
   },
   "dependencies": {
     "@ai-hero/sandcastle": "^0.14.1",
+    "@temporalio/activity": "^1.27.0",
+    "@temporalio/client": "^1.27.0",
+    "@temporalio/worker": "^1.27.0",
+    "@temporalio/workflow": "^1.27.0",
     "zod": "^3.24.2"
   },
   "devDependencies": {
+    "@temporalio/testing": "^1.27.0",
     "@types/node": "^22.10.0",
     "jscpd": "^5.4.3",
     "knip": "^6.49.0",

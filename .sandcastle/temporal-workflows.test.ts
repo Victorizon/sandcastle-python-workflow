@@ -1,0 +1,368 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { TestWorkflowEnvironment } from "@temporalio/testing";
+import { Worker } from "@temporalio/worker";
+import type {
+  SandcastleActivities,
+  TrackerTicketSnapshot,
+} from "./temporal-types.js";
+import {
+  getSliceStateQuery,
+  goalWorkflow,
+  humanDecisionSignal,
+  sliceWorkflow,
+} from "./temporal-workflows.js";
+
+const WORKFLOWS_PATH = fileURLToPath(new URL("./temporal-workflows.ts", import.meta.url));
+
+const TICKET_1: TrackerTicketSnapshot = {
+  id: "refactor/01",
+  title: "Pin legacy behavior",
+  status: "open",
+  blockedBy: [],
+  splitDepth: 0,
+  branch: "sandcastle/refactor-01",
+};
+
+const TICKET_2: TrackerTicketSnapshot = {
+  id: "refactor/02",
+  title: "Migrate caller A",
+  status: "open",
+  blockedBy: ["refactor/01"],
+  splitDepth: 0,
+  branch: "sandcastle/refactor-02",
+};
+
+function makeStubActivities(
+  overrides: Partial<SandcastleActivities> = {},
+): SandcastleActivities {
+  return {
+    loadTrackerGraph: async () => ({
+      tickets: [],
+      readyIds: [],
+      blockedIds: [],
+      resolvedIds: [],
+      needsHumanIds: [],
+      hasCycles: false,
+    }),
+    reconcileSliceGit: async () => ({
+      baseSha: "base111",
+      candidateSha: null,
+      hasUncommittedEdits: false,
+    }),
+    runBuilderPhase: async () => ({
+      ok: true,
+      decomposed: false,
+      candidateSha: "cand222",
+      savedCommitOnToolCap: false,
+      softDiffWarning: null,
+    }),
+    runVerifyPhase: async () => ({
+      passed: true,
+      tamperBlocked: false,
+      candidateSha: "cand222",
+    }),
+    runPowPhase: async () => ({
+      status: "available",
+      summary: "All probes passed",
+      evidenceText: "PoW PASS",
+    }),
+    runReviewPhase: async () => ({
+      approved: true,
+      postCheckPassed: true,
+      summary: "Clean slice",
+      findings: [],
+      diffSizeOnly: false,
+    }),
+    runFixPhase: async () => ({
+      ok: true,
+      decomposed: false,
+      candidateSha: "cand333",
+      savedCommitOnToolCap: false,
+      softDiffWarning: null,
+    }),
+    runSplitPhase: async () => ({ decomposed: true, summary: "Split cleanly" }),
+    mergeAndVerifyBatch: async ({ tickets }) => ({
+      shippedIds: tickets.map((t) => t.id),
+      blockedIds: [],
+      rolledBack: false,
+      hostOnlyFailure: false,
+    }),
+    runFinalGoalGate: async () => ({ passed: true, summary: "All host gates PASS" }),
+    recordHostFailureHandoff: async () => {},
+    ...overrides,
+  };
+}
+
+test("Temporal goalWorkflow auto-continues across waves as dependencies unlock and completes only after final gate", async () => {
+  const testEnv = await TestWorkflowEnvironment.createTimeSkipping();
+  try {
+    const resolved = new Set<string>();
+    let finalGateCalls = 0;
+    const activities = makeStubActivities({
+      loadTrackerGraph: async () => {
+        const t1 = { ...TICKET_1, status: resolved.has(TICKET_1.id) ? "resolved" : "open" };
+        const t2 = { ...TICKET_2, status: resolved.has(TICKET_2.id) ? "resolved" : "open" };
+        const readyIds: string[] = [];
+        const blockedIds: string[] = [];
+        if (!resolved.has(TICKET_1.id)) readyIds.push(TICKET_1.id);
+        if (!resolved.has(TICKET_2.id)) {
+          if (resolved.has(TICKET_1.id)) readyIds.push(TICKET_2.id);
+          else blockedIds.push(TICKET_2.id);
+        }
+        return {
+          tickets: [t1, t2],
+          readyIds,
+          blockedIds,
+          resolvedIds: [...resolved],
+          needsHumanIds: [],
+          hasCycles: false,
+        };
+      },
+      mergeAndVerifyBatch: async ({ tickets }) => {
+        for (const t of tickets) resolved.add(t.id);
+        return {
+          shippedIds: tickets.map((t) => t.id),
+          blockedIds: [],
+          rolledBack: false,
+          hostOnlyFailure: false,
+        };
+      },
+      runFinalGoalGate: async () => {
+        finalGateCalls += 1;
+        return { passed: true, summary: "Final check.py PASS" };
+      },
+    });
+
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-goal-waves",
+      workflowsPath: WORKFLOWS_PATH,
+      activities,
+    });
+
+    const result = await worker.runUntil(
+      testEnv.client.workflow.execute(goalWorkflow, {
+        taskQueue: "test-goal-waves",
+        workflowId: "goal-auto-continue-1",
+        args: [{ goalId: "goal-auto-continue-1", imageName: "img", maxConcurrency: 2, maxWaves: 5 }],
+      }),
+    );
+
+    assert.equal(result.outcome, "goal_complete");
+    assert.equal(result.wave, 2);
+    assert.deepEqual(result.resolvedIds, ["refactor/01", "refactor/02"]);
+    assert.equal(finalGateCalls, 1);
+  } finally {
+    await testEnv.teardown();
+  }
+});
+
+test("Temporal sliceWorkflow salvages tool-cap commit, retries PoW export once, and resumes on human diff-exception signal", async () => {
+  const testEnv = await TestWorkflowEnvironment.createTimeSkipping();
+  try {
+    let builderCalls = 0;
+    let verifyCalls = 0;
+    let powCalls = 0;
+    const activities = makeStubActivities({
+      runBuilderPhase: async () => {
+        builderCalls += 1;
+        // Tool cap hit AFTER committing cand-salvage -> workflow must salvage & jump straight to verify!
+        return {
+          ok: false,
+          decomposed: false,
+          candidateSha: "cand-salvage",
+          savedCommitOnToolCap: true,
+          softDiffWarning: null,
+          failureReason: "tool_call_limit",
+        };
+      },
+      runVerifyPhase: async () => {
+        verifyCalls += 1;
+        return { passed: true, tamperBlocked: false, candidateSha: "cand-salvage" };
+      },
+      runPowPhase: async () => {
+        powCalls += 1;
+        // Both attempts fail export -> recorded as unavailable, NOT a defect verdict
+        return { status: "unavailable", summary: "Export failed", evidenceText: "Check unavailable" };
+      },
+      runReviewPhase: async () => ({
+        approved: false,
+        postCheckPassed: true,
+        summary: "Diff is 214 lines vs 200-line target; behavior matches replay.",
+        findings: [{ id: "diff-size-214", summary: "214 lines exceeds under-200 target", seenCount: 1 }],
+        diffSizeOnly: true,
+      }),
+    });
+
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-slice-signal",
+      workflowsPath: WORKFLOWS_PATH,
+      activities,
+    });
+
+    const result = await worker.runUntil(async () => {
+      const handle = await testEnv.client.workflow.start(sliceWorkflow, {
+        taskQueue: "test-slice-signal",
+        workflowId: "slice-signal-1",
+        args: [{ ticket: TICKET_1, imageName: "img", lineageBudget: 3 }],
+      });
+
+      // Poll query until paused_for_human
+      let state = await handle.query(getSliceStateQuery);
+      for (let i = 0; i < 40 && state.phase !== "paused_for_human"; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        state = await handle.query(getSliceStateQuery);
+      }
+      assert.equal(state.phase, "paused_for_human");
+      assert.equal(state.powStatus, "unavailable");
+      assert.equal(state.candidateSha, "cand-salvage");
+      assert.match(state.pendingDecisionReason ?? "", /Diff-size-only/u);
+
+      // Operator sends explicit 1-time diff exception for the exact candidate SHA
+      await handle.signal(humanDecisionSignal, {
+        action: "approve_diff_exception",
+        approvedSha: "cand-salvage",
+      });
+      return handle.result();
+    });
+
+    assert.equal(result.outcome, "ready_to_merge");
+    assert.equal(result.candidateSha, "cand-salvage");
+    assert.equal(builderCalls, 1);
+    assert.equal(verifyCalls, 1);
+    assert.equal(powCalls, 2); // 1 initial + 1 bounded retry
+  } finally {
+    await testEnv.teardown();
+  }
+});
+
+test("Temporal sliceWorkflow skips Builder when reconciling an existing verified candidate and invalidates on baseSha change", async () => {
+  const testEnv = await TestWorkflowEnvironment.createTimeSkipping();
+  try {
+    let builderCalls = 0;
+    let verifyCalls = 0;
+    const activities = makeStubActivities({
+      reconcileSliceGit: async () => ({
+        baseSha: "base-NEW", // Changed from initialBaseSha -> must invalidate initialVerifiedSha!
+        candidateSha: "cand-existing",
+        hasUncommittedEdits: false,
+      }),
+      runBuilderPhase: async () => {
+        builderCalls += 1;
+        return {
+          ok: true,
+          decomposed: false,
+          candidateSha: "cand-existing",
+          savedCommitOnToolCap: false,
+          softDiffWarning: null,
+        };
+      },
+      runVerifyPhase: async () => {
+        verifyCalls += 1;
+        return { passed: true, tamperBlocked: false, candidateSha: "cand-existing" };
+      },
+    });
+
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-slice-reconcile",
+      workflowsPath: WORKFLOWS_PATH,
+      activities,
+    });
+
+    const result = await worker.runUntil(
+      testEnv.client.workflow.execute(sliceWorkflow, {
+        taskQueue: "test-slice-reconcile",
+        workflowId: "slice-reconcile-1",
+        args: [
+          {
+            ticket: TICKET_1,
+            imageName: "img",
+            lineageBudget: 3,
+            initialBaseSha: "base-OLD",
+            initialVerifiedSha: "cand-existing",
+          },
+        ],
+      }),
+    );
+
+    assert.equal(result.outcome, "ready_to_merge");
+    assert.equal(builderCalls, 0); // Skipped Builder because candidate commit already exists!
+    assert.equal(verifyCalls, 1); // Re-ran Verifier because baseSha changed!
+  } finally {
+    await testEnv.teardown();
+  }
+});
+
+test("Temporal goalWorkflow captures Docker vs Host Python runtime signatures on host-only rollback", async () => {
+  const testEnv = await TestWorkflowEnvironment.createTimeSkipping();
+  try {
+    let handoffRecorded = false;
+    let recordedHostPy = "";
+    let recordedDockerPy = "";
+    let waveCalls = 0;
+
+    const activities = makeStubActivities({
+      loadTrackerGraph: async () => {
+        waveCalls += 1;
+        if (waveCalls === 1) {
+          return {
+            tickets: [TICKET_1],
+            readyIds: [TICKET_1.id],
+            blockedIds: [],
+            resolvedIds: [],
+            needsHumanIds: [],
+            hasCycles: false,
+          };
+        }
+        return {
+          tickets: [{ ...TICKET_1, status: "ready-for-human" }],
+          readyIds: [],
+          blockedIds: [],
+          resolvedIds: [],
+          needsHumanIds: [TICKET_1.id],
+          hasCycles: false,
+        };
+      },
+      mergeAndVerifyBatch: async ({ tickets }) => ({
+        shippedIds: [],
+        blockedIds: tickets.map((t) => t.id),
+        rolledBack: true,
+        hostOnlyFailure: true,
+        failureDetails: "RecursionError cutoff differed on 1000-level JSON",
+        runtimeSignature: { hostPython: "Python 3.12.3", dockerPython: "Python 3.11.2" },
+      }),
+      recordHostFailureHandoff: async ({ runtimeSignature }) => {
+        handoffRecorded = true;
+        recordedHostPy = runtimeSignature?.hostPython ?? "";
+        recordedDockerPy = runtimeSignature?.dockerPython ?? "";
+      },
+    });
+
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-host-rollback",
+      workflowsPath: WORKFLOWS_PATH,
+      activities,
+    });
+
+    const result = await worker.runUntil(
+      testEnv.client.workflow.execute(goalWorkflow, {
+        taskQueue: "test-host-rollback",
+        workflowId: "goal-host-rollback-1",
+        args: [{ goalId: "goal-host-rollback-1", imageName: "img", maxConcurrency: 1, maxWaves: 3 }],
+      }),
+    );
+
+    assert.equal(result.outcome, "awaiting_human");
+    assert.equal(handoffRecorded, true);
+    assert.equal(recordedHostPy, "Python 3.12.3");
+    assert.equal(recordedDockerPy, "Python 3.11.2");
+    assert.equal(result.lastHostFailure?.runtimeSignature?.hostPython, "Python 3.12.3");
+  } finally {
+    await testEnv.teardown();
+  }
+});

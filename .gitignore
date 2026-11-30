@@ -15,6 +15,7 @@ build/
 .sandcastle/.run.lock
 .sandcastle/redact-terms.local.txt
 .sandcastle/logs/
+.sandcastle/temporal.db*
 .sandcastle/worktrees/
 .sandcastle/node_modules/
 .sandcastle/*-prototype.html

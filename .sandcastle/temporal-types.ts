@@ -1,0 +1,265 @@
+/**
+ * Shared pure-TypeScript types and constants for Temporal orchestration of Sandcastle.
+ *
+ * Strictly zero Node core imports so both deterministic Temporal workflows
+ * (`temporal-workflows.ts`) and host activities/CLI can share the exact contract.
+ */
+
+export const TEMPORAL_TASK_QUEUE = "sandcastle-factory";
+
+export type GoalOutcome =
+  | "running"
+  | "goal_complete"
+  | "blocked_by_dependency"
+  | "awaiting_human"
+  | "resumable_pause"
+  | "operator_stop";
+
+export type SlicePhase =
+  | "reconcile"
+  | "implement"
+  | "verify"
+  | "pow"
+  | "review"
+  | "fix"
+  | "split"
+  | "paused_for_human"
+  | "ready_to_merge"
+  | "merged"
+  | "decomposed"
+  | "skipped"
+  | "aborted";
+
+export type HumanDecisionAction =
+  | "approve_as_is"
+  | "approve_diff_exception"
+  | "retry_with_hint"
+  | "split"
+  | "skip"
+  | "abort";
+
+export interface HumanDecision {
+  readonly action: HumanDecisionAction;
+  readonly hint?: string;
+  readonly approvedSha?: string;
+}
+
+export interface FindingRecord {
+  readonly id: string;
+  readonly summary: string;
+  readonly repro?: string;
+  readonly seenCount: number;
+}
+
+export interface RuntimeSignature {
+  readonly hostPython: string;
+  readonly dockerPython: string;
+}
+
+export interface TrackerTicketSnapshot {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly blockedBy: readonly string[];
+  readonly splitDepth: number;
+  readonly branch: string;
+}
+
+export interface TrackerGraphSnapshot {
+  readonly tickets: readonly TrackerTicketSnapshot[];
+  readonly readyIds: readonly string[];
+  readonly blockedIds: readonly string[];
+  readonly resolvedIds: readonly string[];
+  readonly needsHumanIds: readonly string[];
+  readonly hasCycles: boolean;
+}
+
+export interface GitReconcileResult {
+  readonly baseSha: string;
+  readonly candidateSha: string | null;
+  readonly hasUncommittedEdits: boolean;
+}
+
+export interface BuilderPhaseResult {
+  readonly ok: boolean;
+  readonly decomposed: boolean;
+  readonly candidateSha: string | null;
+  readonly savedCommitOnToolCap: boolean;
+  readonly softDiffWarning: string | null;
+  readonly diffSizeOnly?: {
+    readonly rawLines: number;
+    readonly weightedLines: number;
+    readonly files: number;
+    readonly policyLimit: number;
+  };
+  readonly failureReason?: string;
+}
+
+export interface VerifyPhaseResult {
+  readonly passed: boolean;
+  readonly tamperBlocked: boolean;
+  readonly candidateSha: string | null;
+  readonly failureDetails?: string;
+}
+
+export interface PowPhaseResult {
+  readonly status: "available" | "unavailable";
+  readonly summary: string;
+  readonly evidenceText: string;
+}
+
+export interface ReviewPhaseResult {
+  readonly approved: boolean;
+  readonly postCheckPassed: boolean;
+  readonly summary: string;
+  readonly findings: readonly FindingRecord[];
+  readonly diffSizeOnly: boolean;
+}
+
+export interface MergeBatchResult {
+  readonly shippedIds: readonly string[];
+  readonly blockedIds: readonly string[];
+  readonly rolledBack: boolean;
+  readonly hostOnlyFailure: boolean;
+  readonly failureDetails?: string;
+  readonly runtimeSignature?: RuntimeSignature;
+}
+
+export interface SliceWorkflowInput {
+  readonly ticket: TrackerTicketSnapshot;
+  readonly imageName: string;
+  readonly lineageBudget: number;
+  readonly initialBaseSha?: string;
+  readonly initialVerifiedSha?: string | null;
+  readonly initialFindings?: readonly FindingRecord[];
+  readonly initialHint?: string;
+}
+
+export interface SliceWorkflowResult {
+  readonly ticketId: string;
+  readonly branch: string;
+  readonly candidateSha: string | null;
+  readonly outcome: "ready_to_merge" | "decomposed" | "skipped" | "needs_human" | "aborted";
+  readonly summary: string;
+  readonly openFindings: readonly FindingRecord[];
+}
+
+export interface SliceStateSnapshot {
+  readonly ticketId: string;
+  readonly title: string;
+  readonly branch: string;
+  readonly phase: SlicePhase;
+  readonly baseSha: string | null;
+  readonly candidateSha: string | null;
+  readonly verifiedSha: string | null;
+  readonly powStatus: "pending" | "available" | "unavailable";
+  readonly reviewRoundsUsed: number;
+  readonly lineageBudgetRemaining: number;
+  readonly openFindings: readonly FindingRecord[];
+  readonly softDiffWarning: string | null;
+  readonly pendingDecisionReason: string | null;
+  readonly lastSummary: string;
+}
+
+export interface GoalWorkflowInput {
+  readonly goalId: string;
+  readonly imageName: string;
+  readonly maxConcurrency: number;
+  readonly maxWaves: number;
+  readonly lineageBudget?: number;
+}
+
+export interface GoalStateSnapshot {
+  readonly goalId: string;
+  readonly outcome: GoalOutcome;
+  readonly wave: number;
+  readonly paused: boolean;
+  readonly totalTickets: number;
+  readonly resolvedIds: readonly string[];
+  readonly activeSliceIds: readonly string[];
+  readonly blockedIds: readonly string[];
+  readonly awaitingHumanIds: readonly string[];
+  readonly lastHostFailure: {
+    readonly details: string;
+    readonly runtimeSignature?: RuntimeSignature;
+  } | null;
+  readonly summary: string;
+}
+
+export interface SandcastleActivities {
+  loadTrackerGraph(): Promise<TrackerGraphSnapshot>;
+  reconcileSliceGit(branch: string): Promise<GitReconcileResult>;
+  runBuilderPhase(params: {
+    ticket: TrackerTicketSnapshot;
+    imageName: string;
+    hint?: string;
+    findings?: readonly FindingRecord[];
+  }): Promise<BuilderPhaseResult>;
+  runVerifyPhase(params: {
+    ticket: TrackerTicketSnapshot;
+    imageName: string;
+  }): Promise<VerifyPhaseResult>;
+  runPowPhase(params: {
+    ticket: TrackerTicketSnapshot;
+    imageName: string;
+  }): Promise<PowPhaseResult>;
+  runReviewPhase(params: {
+    ticket: TrackerTicketSnapshot;
+    imageName: string;
+    round: number;
+    powEvidence: string;
+    softDiffWarning: string | null;
+  }): Promise<ReviewPhaseResult>;
+  runFixPhase(params: {
+    ticket: TrackerTicketSnapshot;
+    imageName: string;
+    source: string;
+    details: string;
+  }): Promise<BuilderPhaseResult>;
+  runSplitPhase(params: {
+    ticket: TrackerTicketSnapshot;
+    imageName: string;
+    reason: string;
+  }): Promise<{ decomposed: boolean; summary: string }>;
+  mergeAndVerifyBatch(params: {
+    tickets: readonly TrackerTicketSnapshot[];
+    imageName: string;
+    wave: number;
+  }): Promise<MergeBatchResult>;
+  runFinalGoalGate(): Promise<{ passed: boolean; summary: string }>;
+  recordHostFailureHandoff(params: {
+    ticketIds: readonly string[];
+    details: string;
+    runtimeSignature?: RuntimeSignature;
+  }): Promise<void>;
+}
+
+export function mergeFindings(
+  existing: readonly FindingRecord[],
+  incoming: readonly FindingRecord[],
+): FindingRecord[] {
+  const byId = new Map<string, FindingRecord>(existing.map((f) => [f.id, f]));
+  return incoming.map((f) => {
+    const prev = byId.get(f.id);
+    return {
+      id: f.id,
+      summary: f.summary,
+      repro: f.repro ?? prev?.repro,
+      seenCount: (prev?.seenCount ?? 0) + 1,
+    };
+  });
+}
+
+export function hasFindingProgress(
+  prev: readonly FindingRecord[],
+  curr: readonly FindingRecord[],
+): boolean {
+  if (prev.length === 0 || curr.length === 0) return false;
+  const prevIds = new Set(prev.map((f) => f.id));
+  const currIds = new Set(curr.map((f) => f.id));
+  if (currIds.size < prevIds.size) return true;
+  for (const id of prevIds) {
+    if (!currIds.has(id)) return true;
+  }
+  return false;
+}
