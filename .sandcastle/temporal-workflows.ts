@@ -25,6 +25,7 @@ import {
   type SliceStateSnapshot,
   type SliceWorkflowInput,
   type SliceWorkflowResult,
+  type StrategistProposal,
   type TrackerTicketSnapshot,
   hasFindingProgress,
   mergeFindings,
@@ -60,6 +61,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
   let powEvidence = "";
   let softDiffWarning: string | null = null;
   let pendingDecisionReason: string | null = null;
+  let strategistProposal: StrategistProposal | null = null;
   let reviewRoundsUsed = 0;
   let phase: SliceStateSnapshot["phase"] = "reconcile";
   let lastSummary = `Starting slice ${ticket.id}`;
@@ -95,6 +97,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     openFindings,
     softDiffWarning,
     pendingDecisionReason,
+    strategistProposal,
     lastSummary,
   }));
 
@@ -230,45 +233,59 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
   }
 
   async function awaitHumanDecision(reason: string): Promise<SliceWorkflowResult | null> {
+    const proposal = await activities.runStrategistTriage({
+      ticket, imageName, candidateSha, reason, openFindings, budgetRemaining,
+    });
+    strategistProposal = proposal;
+    if (proposal.mode === "autonomous_safe" && budgetRemaining > 0) {
+      if (proposal.recommendedAction === "split") {
+        phase = "split";
+        const splitRes = await activities.runSplitPhase({
+          ticket, imageName, reason: proposal.reproOrHint ?? proposal.rationale,
+        });
+        if (splitRes.decomposed) { phase = "decomposed"; return finish("decomposed", splitRes.summary, null); }
+      } else if (proposal.recommendedAction === "retry_with_repro") {
+        phase = "fix";
+        budgetRemaining -= 1;
+        const fixRes = await activities.runFixPhase({
+          ticket, imageName, source: "Recovery Strategist", details: proposal.reproOrHint ?? proposal.rationale,
+        });
+        candidateSha = fixRes.candidateSha ?? candidateSha;
+        verifiedSha = null;
+        powStatus = "pending";
+        reviewRoundsUsed = Math.max(0, reviewRoundsUsed - 1);
+        return null;
+      }
+    }
+
     phase = "paused_for_human";
-    pendingDecisionReason = reason;
-    lastSummary = reason;
+    pendingDecisionReason = `${reason} | Strategist: ${proposal.rationale}`;
+    lastSummary = pendingDecisionReason;
     pendingDecision = null;
     await condition(() => pendingDecision !== null);
     const decision = pendingDecision!;
     pendingDecision = null;
     pendingDecisionReason = null;
+    strategistProposal = null;
 
     if (decision.action === "approve_as_is" || decision.action === "approve_diff_exception") {
       if (decision.approvedSha && candidateSha && decision.approvedSha !== candidateSha) {
-        return awaitHumanDecision(
-          `Approved SHA ${decision.approvedSha} does not match current candidate ${candidateSha}.`,
-        );
+        return awaitHumanDecision(`Approved SHA ${decision.approvedSha} does not match ${candidateSha}.`);
       }
       phase = "ready_to_merge";
       return finish("ready_to_merge", `Human approved (${decision.action}) on ${candidateSha ?? ticket.branch}.`, candidateSha, []);
     }
     if (decision.action === "split") {
       phase = "split";
-      const splitRes = await activities.runSplitPhase({
-        ticket,
-        imageName,
-        reason: decision.hint ?? reason,
-      });
-      if (splitRes.decomposed) {
-        phase = "decomposed";
-        return finish("decomposed", splitRes.summary, null);
-      }
+      const splitRes = await activities.runSplitPhase({ ticket, imageName, reason: decision.hint ?? reason });
+      if (splitRes.decomposed) { phase = "decomposed"; return finish("decomposed", splitRes.summary, null); }
       return awaitHumanDecision(`Split failed: ${splitRes.summary}`);
     }
     if (decision.action === "retry_with_hint") {
       phase = "fix";
       budgetRemaining = Math.max(budgetRemaining, 1);
       const fixRes = await activities.runFixPhase({
-        ticket,
-        imageName,
-        source: "Human operator hint",
-        details: decision.hint ?? reason,
+        ticket, imageName, source: "Human operator hint", details: decision.hint ?? reason,
       });
       candidateSha = fixRes.candidateSha ?? candidateSha;
       verifiedSha = null;

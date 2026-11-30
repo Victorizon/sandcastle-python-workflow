@@ -208,8 +208,8 @@ def run_preflight_checks(
             CheckResult(
                 "WSL2 Filesystem",
                 "WARN",
-                f"Repo is on {repo_root} (/mnt/* is slow for Docker mounts and git worktrees)",
-                "Move repo to Linux ext4 (e.g. ~/code/<repo>) for best performance.",
+                f"Repo is on {repo_root} (/mnt/* is slow)",
+                "Move repo to ~/code/<repo>.",
             )
         )
     if sys.platform == "win32" and not os.environ.get("HOME"):
@@ -217,13 +217,22 @@ def run_preflight_checks(
             CheckResult(
                 "Windows HOME Env",
                 "WARN",
-                "HOME env var is unset (Sandcastle requires HOME on PowerShell)",
-                "Run `$env:HOME = $env:USERPROFILE` in PowerShell before running Sandcastle.",
+                "HOME env var is unset",
+                "Run `$env:HOME = $env:USERPROFILE`.",
             )
         )
 
     if not skip_node:
         results.append(_check_node_prereq(repo_root))
+        t_bin = shutil.which("temporal")
+        results.append(
+            CheckResult(
+                "Temporal CLI",
+                "PASS" if t_bin else "WARN",
+                t_bin or "not found",
+                "" if t_bin else "curl -sSf https://temporal.download/cli.sh | sh",
+            )
+        )
     if not skip_docker:
         results.extend(_check_docker_prereq(repo_root))
 
@@ -372,25 +381,16 @@ def _run_install_pipeline(args: argparse.Namespace) -> bool:
 
     py_bin = _venv_python(ROOT)
     if args.init_baselines:
-        if not _run_step(
-            "Initialize ratchet baseline", [str(py_bin), "scripts/ratchet.py", "--init"], cwd=ROOT
+        for label, script in (
+            ("Initialize ratchet baseline", "scripts/ratchet.py"),
+            ("Initialize bloat baseline", "scripts/anti_bloat_guard.py"),
         ):
-            return False
-        if not _run_step(
-            "Initialize bloat baseline",
-            [str(py_bin), "scripts/anti_bloat_guard.py", "--init"],
-            cwd=ROOT,
-        ):
-            return False
+            if not _run_step(label, [str(py_bin), script, "--init"], cwd=ROOT):
+                return False
         _capture_coverage_baseline(py_bin, ROOT)
         print(
-            "\n[INFO] Baselines initialized for this existing repo. Next steps:\n"
-            "  1. Commit `scripts/*-baseline.json` (ratchet, bloat, coverage).\n"
-            "  2. Mine legacy quirks: `python scripts/adr_miner.py mine` "
-            "(optional `--jira-export <file>`).\n"
-            "  3. Run `$grill-me` over `docs/adr/drafts/*.md`, then "
-            "`python scripts/adr_miner.py approve|reject <draft>`.\n"
-            "  4. Verify readiness: `python scripts/verify_workflow_ready.py`."
+            "\n[INFO] Baselines initialized. Commit `scripts/*-baseline.json`, mine ADRs "
+            "(`python scripts/adr_miner.py mine`), then run `verify_workflow_ready.py`."
         )
         return True
 
@@ -437,7 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     print("\nSETUP COMPLETE. Next steps:")
     print("  1. Inspect tickets:  python scripts/local_tracker.py board")
     print("  2. Existing repos:   python scripts/adr_miner.py mine (then `$grill-me` drafts)")
-    print("  3. Run Sandcastle:   npm --prefix .sandcastle run factory")
+    print("  3. Run Sandcastle:   npm --prefix .sandcastle run temporal:run -- --goal <slug>")
     return 0
 
 

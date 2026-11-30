@@ -16,6 +16,7 @@
     "diagnose": "tsx diagnostics.ts",
     "temporal:worker": "tsx temporal-worker.ts",
     "temporal:cli": "tsx temporal-cli.ts",
+    "temporal:run": "tsx temporal-run.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test \"*.test.ts\""
   },

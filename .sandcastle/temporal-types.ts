@@ -56,6 +56,19 @@ export interface RuntimeSignature {
   readonly dockerPython: string;
 }
 
+export interface StrategistProposal {
+  readonly mode: "autonomous_safe" | "creative_requires_approval";
+  readonly recommendedAction:
+    | "retry_with_repro"
+    | "split"
+    | "approve_diff_exception"
+    | "approve_as_is"
+    | "custom_proposal";
+  readonly rationale: string;
+  readonly reproOrHint?: string;
+  readonly creativeSteps: readonly string[];
+}
+
 export interface TrackerTicketSnapshot {
   readonly id: string;
   readonly title: string;
@@ -158,6 +171,7 @@ export interface SliceStateSnapshot {
   readonly openFindings: readonly FindingRecord[];
   readonly softDiffWarning: string | null;
   readonly pendingDecisionReason: string | null;
+  readonly strategistProposal: StrategistProposal | null;
   readonly lastSummary: string;
 }
 
@@ -232,6 +246,14 @@ export interface SandcastleActivities {
     details: string;
     runtimeSignature?: RuntimeSignature;
   }): Promise<void>;
+  runStrategistTriage(params: {
+    ticket: TrackerTicketSnapshot;
+    imageName: string;
+    candidateSha: string | null;
+    reason: string;
+    openFindings: readonly FindingRecord[];
+    budgetRemaining: number;
+  }): Promise<StrategistProposal>;
 }
 
 export function mergeFindings(
