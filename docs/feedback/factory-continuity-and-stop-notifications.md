@@ -57,3 +57,5 @@ A retry resumed work on the remaining prerequisite. Automated checks and four pr
 Keep the latest attempt and link it to the last completed review, its exact commit, and the open findings. When the watchdog stops an oversized fix, use those findings to propose smaller follow-up slices within a bounded recovery budget. Keep the diff and split limits active. Reuse check results only where the relevant inputs still match, and rerun affected checks before merging.
 
 When automatic recovery runs out, persist and optionally notify the operator of the specific stop reason. Show the saved checkpoint, the blocked dependencies, and the next action in the dashboard. In this case the next action was to split the remaining work and resume from the reviewed candidate.
+
+The [adaptive recovery follow-up](factory-adaptive-recovery.md) adds observations across retries, a checkpoint policy, and acceptance scenarios.
