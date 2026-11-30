@@ -322,3 +322,29 @@ export function hasFindingProgress(
   }
   return false;
 }
+
+const DIFF_SIZE_FINDING_RE =
+  /\b(diff[- ]?size|diff (is|exceeds?|at) \d+|exceeds? (the )?(\d+[- ]?line|under-\d+|diff|size)|over[- ]?budget diff|too (large|big) (diff|slice)|under-\d+[- ]?(line|changed|diff)?\s*(target|limit|cap|budget)|changed \d+ lines?\b.*\b(limit|target|cap|budget)|\d+[- ]?lines?\b.*\b(exceeds?|target|limit|cap|budget))\b/iu;
+
+export function extractTicketLineBudget(ticketMarkdown: string, fallback = 400): number {
+  const m =
+    /(?:under[- ]?|<=?\s*|fewer than\s+|max(?:imum)?\s+)(\d+)\s*(?:changed\s+|weighted\s+|diff\s+)?lines?\b/iu.exec(
+      ticketMarkdown,
+    );
+  if (!m?.[1]) return fallback;
+  const parsed = Number.parseInt(m[1], 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+export function isDiffSizeOnlyVerdict(params: {
+  readonly findings: readonly FindingRecord[];
+  readonly postCheckPassed: boolean;
+  readonly measuredRawLines: number;
+  readonly measuredWeightedLines: number;
+  readonly lineBudget: number;
+}): boolean {
+  const { findings, postCheckPassed, measuredRawLines, measuredWeightedLines, lineBudget } = params;
+  if (!postCheckPassed || findings.length !== 1) return false;
+  if (measuredRawLines <= lineBudget && measuredWeightedLines <= lineBudget) return false;
+  return DIFF_SIZE_FINDING_RE.test(findings[0]!.summary);
+}
