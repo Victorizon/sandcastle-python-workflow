@@ -8,6 +8,7 @@
  *   4. Graceful `SIGINT` / `SIGTERM` shutdown trap (`installGracefulShutdown`)
  */
 
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
@@ -115,4 +116,22 @@ export function installGracefulShutdown(
     process.off("SIGINT", handler);
     process.off("SIGTERM", handler);
   };
+}
+
+export function countLocalTicketsByStatus(
+  status: string,
+  pythonBin: string = resolvePythonBin(),
+  cwd = process.cwd(),
+): number {
+  try {
+    const out = execFileSync(
+      pythonBin,
+      ["scripts/local_tracker.py", "list", "--status", status, "--json"],
+      { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const parsed = JSON.parse(out) as unknown[];
+    return Array.isArray(parsed) ? parsed.length : -1;
+  } catch {
+    return -1;
+  }
 }

@@ -1,5 +1,5 @@
 /**
- * Temporal Worker for Sandcastle Factory.
+ * Temporal Worker for Sandcastle.
  *
  * Prerequisites:
  *   temporal server start-dev --db-filename .sandcastle/temporal.db

@@ -64,7 +64,7 @@ function buildWindowsToastScript(title: string, body: string): string {
     "$doc = New-Object Windows.Data.Xml.Dom.XmlDocument",
     "$doc.LoadXml($xmlText)",
     "$toast = New-Object Windows.UI.Notifications.ToastNotification $doc",
-    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Sandcastle Factory').Show($toast)",
+    "[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('Sandcastle').Show($toast)",
   ].join("; ");
 }
 

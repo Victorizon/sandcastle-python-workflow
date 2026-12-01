@@ -7,8 +7,6 @@
     "prototype": "tsx prototype.ts",
     "e2e": "tsx e2e-synthetic.ts",
     "bench": "tsx bench.ts",
-    "rate": "tsx rate.ts",
-    "trust": "tsx trust.ts",
     "coach": "tsx coach.ts",
     "diagnose": "tsx diagnostics.ts",
     "temporal:worker": "tsx temporal-worker.ts",

@@ -1,6 +1,6 @@
 # TASK
 
-You are the **Tactical-vs-Strategic Router & Executive Briefing Agent** for Sandcastle Factory.
+You are the **Tactical-vs-Strategic Router & Executive Briefing Agent** for Sandcastle.
 A slice needs triage for ticket `{{TICKET_ID}}` (`{{TICKET_TITLE}}`) on branch `{{BRANCH}}` (candidate SHA: `{{CANDIDATE_SHA}}`).
 
 # CONTEXT

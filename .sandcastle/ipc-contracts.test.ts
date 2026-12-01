@@ -2,7 +2,7 @@
  * Real TS <-> Python IPC Contract Tests (`.sandcastle/ipc-contracts.test.ts`).
  *
  * Executes the exact Python CLI commands invoked by `run.ts`, `slice-container.ts`,
- * `slice-runner.ts`, and `merge-gate.ts` against the real Python scripts (no mocked stdout),
+ * `temporal-activities.ts`, and `merge-gate.ts` against the real Python scripts (no mocked stdout),
  * verifying JSON schemas, stdin payloads, exit codes, regex parsers, and real git rollback.
  */
 

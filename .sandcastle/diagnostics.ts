@@ -1,7 +1,7 @@
 /**
  * Zero-Dependency Phase Trace & Post-Run Autopsy Diagnostics (`.sandcastle/diagnostics.ts`).
  *
- * Captures structured per-phase spans (Planner, Implementer, Reviewer, Fixer, Decomposer,
+ * Captures structured per-phase spans (Planner, Builder, Reviewer, Fixer, Splitter,
  * Merger, Host Check, Post-Merge Cross-Slice Auditor) as lightweight JSONL under
  * `.sandcastle/logs/runs/trace-<runId>.jsonl`, and toggles Sandcastle's built-in
  * `logging: { type: "file", path, verbose }` via `SANDCASTLE_VERBOSE=1`.

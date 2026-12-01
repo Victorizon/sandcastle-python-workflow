@@ -1,5 +1,5 @@
 /**
- * Deterministic Temporal Workflows for Sandcastle Factory (`goalWorkflow` + `sliceWorkflow`).
+ * Deterministic Temporal Workflows for Sandcastle (`goalWorkflow` + `sliceWorkflow`).
  *
  * Strictly zero Node core imports — all I/O happens inside Activities.
  * Parent `goalWorkflow` owns the full dependency work tree and serializes merges;

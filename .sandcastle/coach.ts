@@ -1,11 +1,10 @@
 /**
- * Deterministic Shadow Guide / Workflow Coach (`.sandcastle/coach.ts`).
+ * Deterministic Workflow Coach (`.sandcastle/coach.ts`).
  *
  * ZERO LLM calls, <100ms runtime. Inspects live local workspace signals:
+ *   - Pending `.sandcastle/logs/ATTENTION_NEEDED.md` or `ready-for-human` slices
  *   - Latest PM HTML reports under `.sandcastle/logs/reports/`
- *   - Unrated factory runs (`run-history.jsonl` vs `human-ratings.jsonl`)
  *   - Local tracker counts (`ready-for-human`, `needs-triage`, `ready-for-agent`)
- *   - Rolling Agent Trust Tier & 10-run Tuner unlock
  *   - Git branch safety (`main` + `src/` edits), processor changes, stale branches
  *
  * Outputs 2-5 prioritized, copy-pasteable next steps + exact report paths.
@@ -15,14 +14,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  type AgentTrustScorecard,
-  computeAgentTrustScore,
-  loadHumanRatings,
-} from "./confidence.js";
-import { countLocalTicketsByStatus } from "./goal-core.js";
-import { normalizeRepoCwd, resolvePythonBin } from "./resilience.js";
-import { MIN_RUNS_FOR_TUNING, loadVerifiedRunHistory } from "./run-history.js";
+import { countLocalTicketsByStatus, normalizeRepoCwd, resolvePythonBin } from "./resilience.js";
 
 export type NudgePriority = "urgent" | "recommended" | "tip";
 
@@ -37,11 +29,11 @@ export interface CoachNudge {
 const CONTEXTUAL_TIPS: readonly { readonly pattern: RegExp; readonly tip: string }[] = [
   {
     pattern: /\b(error|bug|crash|fail|broken|report|upstream)\b/iu,
-    tip: "Hit a harness bug? Draft an anonymized, issue-only upstream report: `python scripts/upstream_report.py --kind bug --title \"...\" --summary \"...\" --include-latest-trace`.",
+    tip: 'Hit a harness bug? Draft an anonymized, issue-only upstream report: `python scripts/upstream_report.py --kind bug --title "..." --summary "..." --include-latest-trace`.',
   },
   {
     pattern: /\b(slow|timing|diagnose|autopsy|merge|audit|trace|verbose)\b/iu,
-    tip: "Want X-ray timings & Merger/Auditor verdicts? Run `SANDCASTLE_VERBOSE=1 npm --prefix .sandcastle run factory` then `npm --prefix .sandcastle run diagnose`.",
+    tip: "Want X-ray timings & Merger/Reviewer verdicts? Run `npm --prefix .sandcastle run diagnose`.",
   },
   {
     pattern: /\b(install|setup|onboard|work|prereq|docker|env)\b/iu,
@@ -56,24 +48,23 @@ const CONTEXTUAL_TIPS: readonly { readonly pattern: RegExp; readonly tip: string
     tip: "Hard-scan diffs for secrets, SAST anti-patterns, 100% diff-cover & Z3 counterexamples: `python scripts/adversarial_scan.py --base main`.",
   },
   {
+    pattern: /\b(adrs?|anomal(?:y|ies)|quirks?|jira|history|workaround)\b/iu,
+    tip: "Need ADRs for legacy code quirks? Run `python scripts/adr_miner.py mine` (optional `--jira-export`), review drafts, then `approve` to auto-enforce via `Applies-to:`.",
+  },
+  {
     pattern: /\b(refactor|legacy|monolith|cassette|migrate)\b/iu,
     tip: "Refactoring legacy scripts? Freeze baseline debt via `python scripts/ratchet.py --init` and pin SDK behavior with Multi-Round Case Cassettes.",
   },
   {
-    pattern: /\b(scale|100|many|slices|backlog|cycles)\b/iu,
-    tip: "Running 100+ slices? Set `SANDCASTLE_MAX_CYCLES=50` — Planner automatically caps payloads to top 15 unblocked summaries.",
-  },
-  {
-    pattern: /\b(new|feature|design|architecture|prior|research|spec)\b/iu,
-    tip: "Starting a new feature? Run `$grill-me` (<= 3 batches), confirm Prior-Art `researchDepth`, and freeze `docs/specs/<slug>.md`.",
-  },
-  {
-    pattern: /\b(adr|anomaly|quirk|jira|history|workaround)\b/iu,
-    tip: "Need ADRs for legacy code quirks? Run `python scripts/adr_miner.py mine` (optional `--jira-export`), review drafts, then `approve` to auto-enforce via `Applies-to:`.",
+    pattern: /\b(new|feature|design|architecture|prior|research|spec|prototype)\b/iu,
+    tip: "Unclear architecture? Run a 3-variant `[P]` Parallel Prototype: `npm --prefix .sandcastle run prototype -- --slug <name> --brief \"...\"`.",
   },
 ];
 
-export function pickContextualTip(contextPrompt?: string, seed = Math.floor(Date.now() / 60_000)): string {
+export function pickContextualTip(
+  contextPrompt?: string,
+  seed = Math.floor(Date.now() / 60_000),
+): string {
   const text = contextPrompt?.trim() ?? "";
   if (text.length > 0) {
     const matched = CONTEXTUAL_TIPS.find((entry) => entry.pattern.test(text));
@@ -92,96 +83,70 @@ export interface WorkspaceCoachSignals {
   readonly openReadyTickets: number;
   readonly latestReportPath: string | null;
   readonly latestReportAgeHours: number | null;
-  readonly latestRunId: string | null;
-  readonly latestRunRated: boolean;
-  readonly verifiedRunCount: number;
-  readonly trust: AgentTrustScorecard;
+  readonly attentionFileExists?: boolean;
   readonly connectedReminders?: readonly string[];
   readonly pendingAdrDrafts?: number;
 }
 
-function runGit(args: readonly string[], cwd: string): string {
+function safeGit(args: readonly string[], cwd = process.cwd()): string {
   try {
-    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+    return execFileSync("git", [...args], { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
   } catch {
     return "";
   }
 }
 
-export function findLatestHtmlReport(
-  logsDir = path.join(".sandcastle", "logs"),
-): { readonly filePath: string | null; readonly ageHours: number | null } {
+function findLatestReport(logsDir: string): { path: string; ageHours: number } | null {
   const reportsDir = path.join(logsDir, "reports");
-  if (!existsSync(reportsDir)) {
-    return { filePath: null, ageHours: null };
-  }
-  const entries = readdirSync(reportsDir)
+  if (!existsSync(reportsDir)) return null;
+  const htmlFiles = readdirSync(reportsDir)
     .filter((f) => f.endsWith(".html"))
     .map((f) => {
       const full = path.join(reportsDir, f);
-      return { full, mtimeMs: statSync(full).mtimeMs };
+      return { rel: path.join(".sandcastle", "logs", "reports", f), mtimeMs: statSync(full).mtimeMs };
     })
     .sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-  const newest = entries[0];
-  if (!newest) return { filePath: null, ageHours: null };
-  const rel = path.relative(process.cwd(), newest.full).replaceAll("\\", "/");
-  const ageHours = Number(((Date.now() - newest.mtimeMs) / 3_600_000).toFixed(1));
-  return { filePath: rel, ageHours };
+  if (htmlFiles.length === 0) return null;
+  const newest = htmlFiles[0]!;
+  return {
+    path: newest.rel.replaceAll("\\", "/"),
+    ageHours: Math.max(0, Number(((Date.now() - newest.mtimeMs) / 3_600_000).toFixed(1))),
+  };
 }
 
-function collectConnectedReminders(modifiedFiles: readonly string[], cwd: string): string[] {
+function detectConnectedReminders(modifiedFiles: readonly string[], pythonBin: string, cwd: string): string[] {
   if (modifiedFiles.length === 0) return [];
-  const archMap = path.join(cwd, "scripts", "arch_map.py");
-  if (!existsSync(archMap)) return [];
   try {
     const out = execFileSync(
-      resolvePythonBin(cwd),
-      [archMap, "--root", cwd, "--impact", "--json", "--files", ...modifiedFiles],
+      pythonBin,
+      ["scripts/arch_map.py", "--impact", "--json", "--files", ...modifiedFiles],
       { cwd, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
     );
-    const parsed = JSON.parse(out) as {
-      suggestions?: { file: string; check_callers?: string[] }[];
-    };
-    const callers = new Set<string>();
-    for (const s of parsed.suggestions ?? []) {
-      for (const c of s.check_callers ?? []) callers.add(c);
-    }
-    return [...callers].slice(0, 6);
+    const parsed = JSON.parse(out) as { suggestions?: { file: string; check_callers?: string[] }[] };
+    return (parsed.suggestions ?? []).flatMap((s) => s.check_callers ?? []).slice(0, 6);
   } catch {
     return [];
   }
 }
 
-export function collectWorkspaceSignals(
-  cwd = process.cwd(),
-  logsDir = path.join(cwd, ".sandcastle", "logs"),
-): WorkspaceCoachSignals {
-  const currentBranch = runGit(["rev-parse", "--abbrev-ref", "HEAD"], cwd) || "unknown";
-  const porcelain = runGit(["status", "--porcelain"], cwd);
+export function collectWorkspaceSignals(cwd = process.cwd()): WorkspaceCoachSignals {
+  const pythonBin = resolvePythonBin(cwd);
+  const logsDir = path.join(cwd, ".sandcastle", "logs");
+  const currentBranch = safeGit(["rev-parse", "--abbrev-ref", "HEAD"], cwd) || "unknown";
+  const porcelain = safeGit(["status", "--porcelain"], cwd);
   const modifiedFiles = porcelain
     .split(/\r?\n/u)
     .map((l) => l.slice(3).trim())
     .filter(Boolean);
-
-  const branchesOut = runGit(["branch", "--list", "sandcastle/*", "prototype/*", "arch/*"], cwd);
-  const staleWorkBranches = branchesOut
+  const branchLines = safeGit(["branch", "--list", "sandcastle/*", "prototype/*"], cwd)
     .split(/\r?\n/u)
     .map((b) => b.trim())
-    .filter(Boolean).length;
+    .filter(Boolean);
 
-  const openHumanTickets = Math.max(0, countLocalTicketsByStatus("ready-for-human", cwd));
-  const openTriageTickets = Math.max(0, countLocalTicketsByStatus("needs-triage", cwd));
-  const openReadyTickets = Math.max(0, countLocalTicketsByStatus("ready-for-agent", cwd));
-
-  const { verifiedRuns } = loadVerifiedRunHistory(logsDir);
-  const ratings = loadHumanRatings(logsDir);
-  const trust = computeAgentTrustScore(verifiedRuns, ratings);
-  const latestRun = verifiedRuns.at(-1) ?? null;
-  const ratedIds = new Set(ratings.map((r) => r.runId));
-
-  const latestReport = findLatestHtmlReport(logsDir);
-
+  const openHumanTickets = Math.max(0, countLocalTicketsByStatus("ready-for-human", pythonBin, cwd));
+  const openTriageTickets = Math.max(0, countLocalTicketsByStatus("needs-triage", pythonBin, cwd));
+  const openReadyTickets = Math.max(0, countLocalTicketsByStatus("ready-for-agent", pythonBin, cwd));
+  const latestReport = findLatestReport(logsDir);
   const adrDraftsDir = path.join(cwd, "docs", "adr", "drafts");
   const pendingAdrDrafts = existsSync(adrDraftsDir)
     ? readdirSync(adrDraftsDir).filter((f) => f.endsWith(".md")).length
@@ -190,17 +155,14 @@ export function collectWorkspaceSignals(
   return {
     currentBranch,
     modifiedFiles,
-    staleWorkBranches,
+    staleWorkBranches: branchLines.length,
     openHumanTickets,
     openTriageTickets,
     openReadyTickets,
-    latestReportPath: latestReport.filePath,
-    latestReportAgeHours: latestReport.ageHours,
-    latestRunId: latestRun?.runId ?? null,
-    latestRunRated: latestRun ? ratedIds.has(latestRun.runId) : true,
-    verifiedRunCount: verifiedRuns.length,
-    trust,
-    connectedReminders: collectConnectedReminders(modifiedFiles, cwd),
+    latestReportPath: latestReport?.path ?? null,
+    latestReportAgeHours: latestReport?.ageHours ?? null,
+    attentionFileExists: existsSync(path.join(logsDir, "ATTENTION_NEEDED.md")),
+    connectedReminders: detectConnectedReminders(modifiedFiles, pythonBin, cwd),
     pendingAdrDrafts,
   };
 }
@@ -208,97 +170,74 @@ export function collectWorkspaceSignals(
 export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
   const nudges: CoachNudge[] = [];
 
-  // 1. Urgent safety & blocker checks
-  if (signals.openHumanTickets > 0) {
+  if (signals.openHumanTickets > 0 || signals.attentionFileExists) {
     nudges.push({
       priority: "urgent",
-      title: `Resolve ${signals.openHumanTickets} human-escalated ticket(s) first`,
+      title: `Resolve ${signals.openHumanTickets || 1} human-escalated slice(s) / pending decision`,
       detail:
-        "Autonomous cycles pause when tickets are waiting on human decisions. Inspect and unblock them on the board (if caused by a workflow bug, draft an anonymized upstream report with scripts/upstream_report.py).",
+        "Inspect `.sandcastle/logs/ATTENTION_NEEDED.md` or the saved Decision Brief, then send a Temporal signal to resume.",
       command: "python scripts/local_tracker.py board",
     });
   }
 
-  const touchedSrc = signals.modifiedFiles.some((f) => f.startsWith("src/"));
-  if (signals.currentBranch === "main" && touchedSrc) {
+  const dirtySrcOnMain =
+    (signals.currentBranch === "main" || signals.currentBranch === "master") &&
+    signals.modifiedFiles.some((f) => f.startsWith("src/"));
+  if (dirtySrcOnMain) {
     nudges.push({
       priority: "urgent",
-      title: "Move uncommitted src/ edits off main onto a feature branch",
-      detail:
-        "Direct src/ commits on main are blocked by scripts/branch_guard.py. Create a feature branch before committing.",
-      command: "git checkout -b feat/my-slice",
+      title: "Move uncommitted src/ edits off main",
+      detail: "Direct edits to src/ on main are blocked by branch_guard and prevent clean Sandcastle runs.",
+      command: "git checkout -b feat/<slug>",
     });
   }
 
-  // 2. Latest PM HTML report & human reality check
-  if (signals.latestReportPath) {
-    const ageNote =
-      signals.latestReportAgeHours !== null ? ` (${signals.latestReportAgeHours}h ago)` : "";
+  if (signals.latestReportPath && (signals.latestReportAgeHours ?? 999) <= 24) {
     nudges.push({
       priority: "recommended",
-      title: `Don't forget to review your latest PM HTML report${ageNote}`,
-      detail:
-        "Open it in your browser for executive metrics, confidence badge, and 1-click Copy Jira Markup.",
+      title: "Review latest PM HTML report (1-click Jira Copy ready)",
+      detail: `Generated ${signals.latestReportAgeHours}h ago — open in any browser to inspect outcomes & Decision Briefs.`,
       filePath: signals.latestReportPath,
     });
   }
 
-  if (signals.latestRunId && !signals.latestRunRated) {
+  if ((signals.pendingAdrDrafts ?? 0) > 0) {
     nudges.push({
       priority: "recommended",
-      title: `Log a 5-second Human Reality Check on ${signals.latestRunId}`,
-      detail:
-        "Anchors your Agent Trust Score to real-world review quality and feeds notes into the Parameter Tuner.",
-      command: "npm --prefix .sandcastle run rate -- --latest --verdict good",
+      title: `Reconcile ${signals.pendingAdrDrafts} mined ADR draft(s)`,
+      detail: "Run a quick `$grill-me` over `docs/adr/drafts/*.md`, then approve or reject.",
+      command: "python scripts/adr_miner.py approve <draft.md>",
     });
   }
 
-  // 2b. Pending mined ADR drafts -> recommend dedicated $grill-me reconciliation session
-  if (signals.pendingAdrDrafts && signals.pendingAdrDrafts > 0) {
+  if (signals.modifiedFiles.some((f) => f.startsWith("src/app/processors/"))) {
     nudges.push({
       priority: "recommended",
-      title: `Reconcile ${signals.pendingAdrDrafts} mined ADR draft(s) via a dedicated $grill-me session`,
-      detail:
-        "Walk through each mined quirk in docs/adr/drafts/ with $grill-me to confirm what is still required and set exact `Applies-to:` globs, then approve or reject.",
-      command: "python scripts/adr_miner.py list-drafts",
-    });
-  }
-
-  // 3. Processor / parser safety nudge (Hypothesis deep fuzzing)
-  const touchedProcessors = signals.modifiedFiles.some((f) =>
-    f.startsWith("src/app/processors/"),
-  );
-  if (touchedProcessors) {
-    nudges.push({
-      priority: "recommended",
-      title: "Run deep 300-case Hypothesis fuzzing on your processor/parser change",
-      detail:
-        "You modified src/app/processors/ — stress-test fail-closed edge cases before merging.",
+      title: "Run deep Hypothesis fuzzing on modified processor rules",
+      detail: "You modified src/app/processors/ — stress-test fail-closed edge cases before merging.",
       command: "HYPOTHESIS_PROFILE=deep python scripts/check.py",
     });
   }
 
-  // 4. Ticket queue -> single supervised Temporal runner
   if (signals.openReadyTickets > 0 && signals.openHumanTickets === 0) {
     nudges.push({
       priority: "recommended",
       title: `${signals.openReadyTickets} slice(s) ready — launch supervised Temporal runner`,
-      detail: `Current trust is ${signals.trust.trustScore}/100 (${signals.verifiedRunCount}/${MIN_RUNS_FOR_TUNING} runs). Auto-starts local Temporal server + Work-Tree UI (:8233) with deterministic Strategic locks and notifications.`,
-      command: "npm --prefix .sandcastle run temporal:run -- --goal <slug> --concurrency 2",
+      detail:
+        "Auto-starts local Temporal server + Work-Tree UI (:8233) with deterministic Strategic locks, Top-Down Narrative Briefs, and notifications.",
+      command: "npm --prefix .sandcastle run start -- --goal <slug> --concurrency 2",
     });
   }
 
   if (signals.openTriageTickets > 0) {
     nudges.push({
       priority: "tip",
-      title: `Review ${signals.openTriageTickets} needs-triage proposal(s)`,
-      detail:
-        "Promote high-ROI overnight architecture proposals to ready-for-agent, mark low-value ones wontfix, or report harness improvements upstream via scripts/upstream_report.py (issue-only, auto-anonymized, human-approved).",
+      title: `Review ${signals.openTriageTickets} needs-triage slice(s)`,
+      detail: "Promote high-ROI slices to ready-for-agent or mark low-value ones wontfix.",
       command: "python scripts/local_tracker.py board",
     });
   }
 
-  // 5. Connected-component reminder (don't leave linked files behind!)
   if (signals.connectedReminders && signals.connectedReminders.length > 0) {
     nudges.push({
       priority: "tip",
@@ -308,25 +247,22 @@ export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
     });
   }
 
-  // 6. Branch hygiene
   if (signals.staleWorkBranches >= 4) {
     nudges.push({
       priority: "tip",
       title: `${signals.staleWorkBranches} old agent/prototype branches sitting locally`,
       detail: "Clean up merged or discarded prototype/* and sandcastle/* branches to keep git tidy.",
-      command: "git branch --list 'sandcastle/*' 'prototype/*' 'arch/*'",
+      command: "git branch --list 'sandcastle/*' 'prototype/*'",
     });
   }
 
-  // Fallback when workspace is completely idle
   if (nudges.length === 0) {
     nudges.push({
       priority: "tip",
       title: "Clean slate — pick your entry point for the next task",
       detail:
-        "Uncertain architecture? Run a 3-variant [P] Parallel Prototype. Clear feature? Run /grill-me, freeze docs/specs/<slug>.md, and queue slices.",
-      command:
-        'npm --prefix .sandcastle run prototype -- --slug next-design --brief "Compare 3 designs"',
+        "Uncertain architecture? Run a 3-variant [P] Parallel Prototype. Clear feature? Run `$grill-me` → `$to-spec` → `$to-tickets`.",
+      command: 'npm --prefix .sandcastle run prototype -- --slug next-design --brief "Compare 3 designs"',
     });
   }
 
@@ -343,21 +279,13 @@ export function formatEndOfRunFooter(params: {
     "--- Workflow Coach (Next Best Steps) ---",
     `1. Read your styled PM HTML report (1-click Copy Jira Markup): ${params.reportPath}`,
   ];
-  if (params.kind === "factory" || params.kind === "goal") {
-    lines.push(
-      "2. After reviewing the diff, log a 5s Human Reality Check: npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework",
-    );
-  } else if (params.kind === "prototype") {
-    lines.push(
-      "2. Inspect the winning [P] prototype branch diff before building cleanly on a feature branch.",
-    );
+  if (params.kind === "prototype") {
+    lines.push("2. Inspect the winning [P] prototype branch diff before building cleanly on a feature branch.");
   }
   if (params.extraCommand) {
     lines.push(`3. Suggested follow-up: ${params.extraCommand}`);
   }
-  lines.push(
-    `Tip: ${pickContextualTip(params.kind === "factory" || params.kind === "goal" ? "diagnose" : params.kind)}`,
-  );
+  lines.push(`Tip: ${pickContextualTip(params.kind === "prototype" ? "prototype" : "diagnose")}`);
   return lines.join("\n");
 }
 
@@ -369,42 +297,29 @@ export function formatCoachOutput(
   const lines: string[] = [
     "",
     "=== Workflow Coach ===",
-    `Branch: ${signals.currentBranch} | Agent Trust: ${signals.trust.trustScore}/100 (${signals.trust.tier})`,
-    `Tickets: ${signals.openReadyTickets} ready-for-agent · ${signals.openHumanTickets} ready-for-human · ${signals.openTriageTickets} needs-triage`,
+    `Branch: ${signals.currentBranch} | Slices: ${signals.openReadyTickets} ready · ${signals.openHumanTickets} needs-human · ${signals.openTriageTickets} needs-triage`,
     "",
   ];
-
   const tagFor = (p: NudgePriority): string =>
     p === "urgent" ? "[URGENT]" : p === "recommended" ? "[NEXT]  " : "[TIP]   ";
-
   for (const n of nudges) {
     lines.push(`${tagFor(n.priority)} ${n.title}`);
     lines.push(`         ${n.detail}`);
-    if (n.filePath) lines.push(`         Open: ${n.filePath}`);
+    if (n.filePath) lines.push(`         File: ${n.filePath}`);
     if (n.command) lines.push(`         Run:  ${n.command}`);
     lines.push("");
   }
-
-  lines.push(`Trust Lever: ${signals.trust.diagnosticLever}`);
   lines.push(`Workflow Tip: ${pickContextualTip(contextPrompt)}`);
-  lines.push("Full Visual Handbook: docs/WORKFLOW_GUIDE.html");
+  lines.push("Full guide: docs/WORKFLOW_GUIDE.html");
   return lines.join("\n");
 }
 
-function main(): void {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   normalizeRepoCwd();
   const argv = process.argv.slice(2);
   const ctxIdx = argv.indexOf("--context");
   const contextPrompt = ctxIdx >= 0 ? argv[ctxIdx + 1] : undefined;
-  const repoRoot =
-    path.basename(process.cwd()) === ".sandcastle"
-      ? path.resolve(process.cwd(), "..")
-      : process.cwd();
-  const signals = collectWorkspaceSignals(repoRoot, path.join(repoRoot, ".sandcastle", "logs"));
+  const signals = collectWorkspaceSignals();
   const nudges = buildCoachNudges(signals);
   console.log(formatCoachOutput(signals, nudges, contextPrompt));
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
-  main();
 }

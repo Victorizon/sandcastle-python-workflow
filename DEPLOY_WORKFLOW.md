@@ -158,14 +158,14 @@ Every layer must print **`[PASS]`**. Once all 5 layers pass, workflow setup is *
 
 ```bash
 python scripts/local_tracker.py board
-npm --prefix .sandcastle run factory
+npm --prefix .sandcastle run start -- --goal workflow-smoke-test
 python scripts/local_tracker.py board
 ```
 
 Watch the deterministic outer loop execute:
 1. **Planner** reads `.scratch/workflow-smoke-test/issues/01-fail-closed-unknown-risk-tier.md` → typed `<plan>` JSON.
-2. **Implementer** (Codex `medium`) implements the fail-closed rule via TDD inside an isolated Docker worktree container (`maxIterations: 4`).
-3. **Hard Anti-Tamper Lock + 6-Gate Shell Referee** runs `scripts/test_guard.py --base main` and `scripts/check.py` (including coverage floor and AST mutation check). Any test tampering escalates immediately to `ready-for-human`.
+2. **Builder** (Codex `medium`) implements the fail-closed rule via TDD inside an isolated Docker worktree container (`maxIterations: 4`).
+3. **Hard Anti-Tamper Lock + 6-Gate Verifier** runs `scripts/test_guard.py --base main` and `scripts/check.py` (including coverage floor and AST mutation check). Any test tampering escalates immediately to `ready-for-human`.
 4. **Fresh-Context Adversarial Reviewer** (Codex `high` + `CODING_STANDARDS.md`) audits the diff along Standards + Spec axes (capped at 2 rounds).
 5. **Merger** merges the approved branch into `main`, re-runs `scripts/check.py`, and marks the ticket `resolved`.
 
@@ -174,7 +174,7 @@ Watch the deterministic outer loop execute:
 ## Step 6: Daily Shipping Loop
 
 1. **Interactive Design ONLY (Codex in VS Code):** `$grill-me` (capped at 3 batches) → `$to-spec` → `$to-tickets` → **STOP in chat** and commit `.scratch/` (`git add .scratch && git commit -m "chore: add spec and tickets"`).
-   - **Do NOT run `$implement-spec`** for normal work — `$implement-spec` runs on host worktrees and bypasses Docker isolation, DriftWatchdog, PoW Verifier, Fresh Reviewer, atomic rollback, and the Live PM Dashboard (`:4311`).
+   - **Do NOT run `$implement-spec`** for normal work — `$implement-spec` runs on host worktrees and bypasses Docker isolation, DriftWatchdog, PoW Verifier, Fresh Reviewer, atomic rollback, and the Temporal Web UI (`:8233`).
 2. **Deterministic Execution (Durable Temporal Runner in WSL2 terminal):**
    - **Recommended (1 command — auto-starts local Temporal server + worker + Work-Tree Web UI at `http://localhost:8233`):**
      ```bash
@@ -197,7 +197,7 @@ Watch the deterministic outer loop execute:
    cp "$TOOLBOX"/.agents/skills/workflow-coach/SKILL.md "$TARGET/.agents/skills/workflow-coach/SKILL.md"
    npm --prefix "$TARGET/.sandcastle" install
    ```
-4. **Human Review & Compounding:** Inspect `npm --prefix .sandcastle run diagnose` and the saved PM HTML report, log a 5-second rating (`npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework`), then run `$retro` to promote edge cases into fixtures, `scripts/ratchet.py`, or `CODING_STANDARDS.md`.
+4. **Human Review & Compounding:** Inspect `npm --prefix .sandcastle run diagnose` and the saved PM HTML report, then run `$retro` to promote edge cases into fixtures, `scripts/ratchet.py`, or `CODING_STANDARDS.md`.
 
 ---
 
