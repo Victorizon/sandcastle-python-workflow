@@ -86,14 +86,20 @@ const DEFAULT_MERGE_OPS: MergeGateOps = {
   escalate: escalateTicketToHuman,
 };
 
+export interface MergeGateResult {
+  readonly ok: boolean;
+  readonly shippedIds: readonly string[];
+  readonly blockedIds: readonly string[];
+  readonly summary: string;
+}
+
 export async function mergeAndVerifyBatch(
   readyToMerge: readonly PlannedTicket[],
   cycle: number,
   ctx: SliceRuntimeContext,
   ops: MergeGateOps = DEFAULT_MERGE_OPS,
-): Promise<boolean> {
+): Promise<MergeGateResult> {
   const preMergeSha = ops.getHeadSha();
-  ctx.dashboard.setCycle(cycle, `Merger combining ${readyToMerge.length} approved branch(es) into main...`);
   const tMerge = performance.now();
   try {
     await ops.runMerger(readyToMerge, cycle, ctx);
@@ -188,53 +194,53 @@ export async function mergeAndVerifyBatch(
           shipped.length > 0
             ? `${batchReason} Salvaged ${shipped.map((s) => s.id).join(", ")} solo; parked ${t.id} to avoid conflict.`
             : batchReason,
-          ctx.dashboard,
           ctx.pythonBin,
           {
             stopReason: "verification_failed",
             lastPhase: "merge",
             branch: t.branch,
-            nextAction: "Rebase saved branch onto updated main and re-run Factory or merge manually.",
+            nextAction: "Rebase saved branch onto updated main and re-run Sandcastle or merge manually.",
           },
         );
       }
       if (shipped.length > 0) {
-        ctx.dashboard.addEvent({
-          level: "warning",
-          headline: `Batch clash recovered: shipped ${shipped.length}/${readyToMerge.length} slice(s) solo`,
-          detail: `Shipped: ${shipped.map((s) => s.id).join(", ")} | Parked for human: ${blocked.map((b) => b.id).join(", ")}`,
-        });
-        return true;
+        return {
+          ok: true,
+          shippedIds: shipped.map((s) => s.id),
+          blockedIds: blocked.map((b) => b.id),
+          summary: `Batch clash recovered: shipped ${shipped.length}/${readyToMerge.length} slice(s) solo.`,
+        };
       }
-      ctx.dashboard.setRunStatus(
-        "blocked",
-        `Post-merge verification failed for all ${readyToMerge.length} slices — main atomically rolled back to ${preMergeSha.slice(0, 7)}.`,
-      );
-      return false;
+      return {
+        ok: false,
+        shippedIds: [],
+        blockedIds: readyToMerge.map((t) => t.id),
+        summary: `Post-merge verification failed for all ${readyToMerge.length} slices — main atomically rolled back to ${preMergeSha.slice(0, 7)}.`,
+      };
     }
 
     for (const t of readyToMerge) {
-      ops.escalate(t.id, batchReason, ctx.dashboard, ctx.pythonBin, {
+      ops.escalate(t.id, batchReason, ctx.pythonBin, {
         stopReason: "verification_failed",
         lastPhase: "merge",
         branch: t.branch,
         nextAction: "Inspect host check.py failure on saved branch before re-merging.",
       });
     }
-    ctx.dashboard.setRunStatus(
-      "blocked",
-      `Post-merge verification failed — main atomically rolled back to ${preMergeSha.slice(0, 7)}.`,
-    );
-    return false;
+    return {
+      ok: false,
+      shippedIds: [],
+      blockedIds: readyToMerge.map((t) => t.id),
+      summary: `Post-merge verification failed — main atomically rolled back to ${preMergeSha.slice(0, 7)}.`,
+    };
   }
 
-  for (const merged of readyToMerge) {
-    ctx.dashboard.upsertSlice(merged.id, {
-      stage: "merged",
-      pmSummary: "Merged into main, re-verified on host via check.py, and marked resolved.",
-    });
-  }
-  return true;
+  return {
+    ok: true,
+    shippedIds: readyToMerge.map((t) => t.id),
+    blockedIds: [],
+    summary: `Merged ${readyToMerge.length} slice(s) into main and verified on host.`,
+  };
 }
 
 async function runSoloFallbackMerges(params: {
@@ -272,10 +278,6 @@ async function runSoloFallbackMerges(params: {
     if (soloOk) {
       shipped.push(ticket);
       currentHead = ops.getHeadSha();
-      ctx.dashboard.upsertSlice(ticket.id, {
-        stage: "merged",
-        pmSummary: "Merged solo after multi-branch batch clash; re-verified on host via check.py.",
-      });
     } else {
       try {
         ops.rollback(currentHead);

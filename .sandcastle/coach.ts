@@ -310,7 +310,7 @@ export function formatCoachOutput(
     lines.push("");
   }
   lines.push(`Workflow Tip: ${pickContextualTip(contextPrompt)}`);
-  lines.push("Full guide: docs/WORKFLOW_GUIDE.html");
+  lines.push("Full guide: DEPLOY_WORKFLOW.md");
   return lines.join("\n");
 }
 
