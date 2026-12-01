@@ -202,7 +202,7 @@ export function createSandcastleActivities(): SandcastleActivities {
         ticket: toPlannedTicket(ticket),
         cycle: 1,
         phase: "implement",
-        name: `Implementer ${ticket.id}`,
+        name: `Builder ${ticket.id}`,
         promptFile: "./.sandcastle/implement-prompt.md",
         promptArgs: { TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch },
         startedAtMs: Date.now(),

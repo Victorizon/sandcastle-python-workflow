@@ -5,7 +5,6 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { DriftDetectedError } from "./drift-watchdog.js";
-import { countLocalTicketsByStatus, evaluateGoalContract } from "./goal-core.js";
 import {
   REPO_MUTATION_LOCK,
   acquireRunLock,
@@ -15,6 +14,7 @@ import {
 } from "./preflight.js";
 import {
   classifyError,
+  countLocalTicketsByStatus,
   installGracefulShutdown,
   normalizeRepoCwd,
   resolvePythonBin,
@@ -91,20 +91,6 @@ test("resolvePythonBin prefers local .venv Python and countLocalTicketsByStatus 
     const brokenDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-broken-"));
     try {
       assert.equal(countLocalTicketsByStatus("ready-for-agent", brokenDir), -1);
-      const evalResult = evaluateGoalContract(
-        {
-          name: "Fail-Closed Tracker Test",
-          slug: "fail-closed-test",
-          researchDepth: "skip",
-          requireAllTicketsResolved: true,
-          verifyCommands: ["node -e \"process.exit(0)\""],
-          maxTotalMinutes: 10,
-          maxStalledCycles: 2,
-          maxGapPlanRounds: 0,
-        },
-        brokenDir,
-      );
-      assert.equal(evalResult.met, false);
     } finally {
       rmSync(brokenDir, { recursive: true, force: true });
     }

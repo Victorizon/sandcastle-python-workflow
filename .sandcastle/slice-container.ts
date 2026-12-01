@@ -67,17 +67,6 @@ export interface SliceRuntimeContext {
   readonly tracer: RunTracer;
 }
 
-export function isAheadOfHead(branch: string): boolean {
-  try {
-    const count = execFileSync("git", ["rev-list", "--count", `HEAD..${branch}`], {
-      encoding: "utf8",
-    });
-    return Number(count.trim()) > 0;
-  } catch {
-    return false;
-  }
-}
-
 export interface EscalationMeta {
   readonly stopReason?: StopReason;
   readonly lastPhase?: string;

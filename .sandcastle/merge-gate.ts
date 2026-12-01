@@ -6,15 +6,9 @@
 import { execFileSync } from "node:child_process";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
-import { formatEndOfRunFooter } from "./coach.js";
-import { computeAgentTrustScore, loadHumanRatings, scoreFactoryRunConfidence } from "./confidence.js";
-import type { PMDashboard } from "./dashboard.js";
-import { notifyOperator } from "./notify-operator.js";
-import { writePmHtmlReport } from "./pm-report.js";
 import { formatPowEvidenceForReviewer, runMergeProofOfWork } from "./pow-verifier.js";
 import { rollbackToCommitClean } from "./preflight.js";
 import { withTransientRetry } from "./resilience.js";
-import { loadVerifiedRunHistory, recordFactoryRun } from "./run-history.js";
 import {
   type PlannedTicket,
   type SliceRuntimeContext,
@@ -292,96 +286,4 @@ async function runSoloFallbackMerges(params: {
     }
   }
   return { shipped, blocked };
-}
-
-function _finalizeFactoryReport(dashboard: PMDashboard): void {
-  const finalState = dashboard.getState();
-  const recorded = recordFactoryRun(finalState);
-  const { verifiedRuns } = loadVerifiedRunHistory();
-  const trust = computeAgentTrustScore(verifiedRuns, loadHumanRatings());
-  const conf = recorded
-    ? scoreFactoryRunConfidence(recorded)
-    : {
-        overall: {
-          score: finalState.runStatus === "complete" ? 100 : 40,
-          badge:
-            finalState.runStatus === "complete"
-              ? ("Spot-Check Ready" as const)
-              : ("Blocked — Do Not Ship" as const),
-          status:
-            finalState.runStatus === "complete"
-              ? ("success" as const)
-              : ("blocked" as const),
-          reasons: [finalState.headline],
-        },
-        bySlice: new Map(),
-      };
-
-  const htmlPath = writePmHtmlReport({
-    kind: "factory",
-    slug: "session",
-    title: `Sandcastle Factory Run Summary (${conf.overall.score}/100)`,
-    status: conf.overall.status,
-    statusLabel: `${conf.overall.score}/100 · ${conf.overall.badge}`,
-    executiveSummary: `${finalState.headline} Confidence assessment: ${conf.overall.reasons.join(" ")}`,
-    metrics: [
-      { label: "Run Confidence", value: `${conf.overall.score}/100`, note: conf.overall.badge },
-      {
-        label: "Slices Shipped",
-        value: `${finalState.metrics.completedSlices} / ${finalState.metrics.totalSlices}`,
-        note: `${finalState.metrics.progressPercent}% complete`,
-      },
-      {
-        label: "Test Strength",
-        value:
-          finalState.metrics.latestMutationScore !== null
-            ? `${finalState.metrics.latestMutationScore}%`
-            : "--",
-        note:
-          finalState.metrics.latestCoveragePercent !== null
-            ? `Coverage ${finalState.metrics.latestCoveragePercent}%`
-            : "Coverage --",
-      },
-      { label: "Agent Trust", value: `${trust.trustScore}/100`, note: trust.tier },
-    ],
-    sections: [
-      {
-        heading: "Slice Outcomes & Deterministic Confidence",
-        table: {
-          headers: ["Slice", "Title", "Stage", "Confidence", "Diff Lines", "Summary"],
-          rows: finalState.slices.map((s) => {
-            const sc = conf.bySlice.get(s.id);
-            return [
-              s.id,
-              s.title,
-              s.stopBadge ?? s.stage,
-              sc ? `${sc.score}/100 · ${sc.badge}` : "--",
-              String(s.watchdog.diffLines),
-              s.savedCheckpoint ? `${s.pmSummary} (Checkpoint: ${s.savedCheckpoint})` : s.pmSummary,
-            ];
-          }),
-        },
-      },
-      {
-        heading: "Confidence Factors & Human Reality Check",
-        bullets: [
-          ...conf.overall.reasons,
-          `Rolling Agent Trust across ${trust.runsAnalyzed} verified run(s): ${trust.trustScore}/100 (${trust.tier}).`,
-          `Optional post-review feedback: run \`npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework\`.`,
-        ],
-      },
-    ],
-  });
-  const outcome = finalState.runStatus === "complete" ? "complete" : "blocked";
-  dashboard.emitTerminal(outcome, finalState.headline, htmlPath);
-  void notifyOperator({
-    level: outcome === "complete" ? "complete" : "blocked",
-    title: outcome === "complete" ? "Sandcastle Factory run complete" : "Sandcastle Factory stopped — attention needed",
-    summary: finalState.headline,
-    briefPath: htmlPath,
-  });
-  console.log(
-    `Confidence: ${conf.overall.score}/100 (${conf.overall.badge})\nPM HTML report saved to: ${htmlPath}` +
-      formatEndOfRunFooter({ kind: "factory", reportPath: htmlPath }),
-  );
 }

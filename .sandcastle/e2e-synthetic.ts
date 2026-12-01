@@ -2,8 +2,7 @@
  * Real-Docker End-to-End Synthetic Workflow Test (`npm --prefix .sandcastle run e2e`).
  *
  * Proves the ENTIRE pipeline inside a REAL Docker container built from `.sandcastle/Dockerfile`
- * using synthetic data — zero LLM API keys needed — while streaming live PM updates to the
- * real-time Mission Control Dashboard (`http://127.0.0.1:4311`).
+ * using synthetic data — zero LLM API keys needed.
  *
  * Scenarios exercised inside a real isolated container + temporary git clone:
  *   1. Slice 01 (Unknown risk_tier fail-closed):
@@ -30,7 +29,6 @@ import { DriftWatchdog } from "./drift-watchdog.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const IMAGE_NAME = process.env["SANDCASTLE_IMAGE"] ?? "sandcastle:python-codex";
-const KEEP_OPEN_SEC = Number(process.env["DASHBOARD_KEEP_OPEN_SEC"] ?? "0");
 const STEP_DELAY_MS = Number(process.env["E2E_STEP_DELAY_MS"] ?? "1400");
 
 function sleep(ms: number): Promise<void> {
@@ -74,13 +72,11 @@ function createTempRepoCopy(): string {
 
 async function main(): Promise<void> {
   const dashboard = new PMDashboard({
-    title: "Sandcastle Workflow — Live Synthetic E2E (Real Docker)",
     mode: "synthetic-e2e",
     dockerImage: IMAGE_NAME,
     maxCycles: 2,
   });
-  const url = await dashboard.start();
-  console.log(`\nPM Mission Control Dashboard LIVE at: ${url}\n`);
+  console.log(`\nRunning Sandcastle Synthetic E2E (Real Docker: ${IMAGE_NAME})\n`);
 
   const tmpRepo = createTempRepoCopy();
   const containerName = `sandcastle-e2e-${Date.now()}`;
@@ -139,7 +135,6 @@ async function main(): Promise<void> {
         title: t.title,
         branch: `sandcastle/${t.id}`,
         stage: "queued",
-        containerName,
         pmSummary: "Planned by Planner container — queued for isolated execution.",
       });
     }
@@ -147,7 +142,6 @@ async function main(): Promise<void> {
       level: "info",
       headline: `Planner scheduled ${planned.length} synthetic slices`,
       detail: "Both tickets are unblocked and ready for container execution.",
-      technicalLog: planOut.out.slice(0, 600),
     });
     await sleep(STEP_DELAY_MS);
 
@@ -273,7 +267,6 @@ async function main(): Promise<void> {
     const check1 = dockerExec(containerName, "python scripts/check.py");
     if (check1.code !== 0) throw new Error(`Slice 1 check.py failed in Docker:\n${check1.out}`);
     const q1 = parseCheckMetrics(check1.out);
-    dashboard.recordQualityMetrics(q1.coveragePercent, q1.mutationScore);
 
     dockerExec(containerName, 'git add . && git commit -m "RALPH: workflow-smoke-test/01 - fail closed on unknown risk_tier"');
     dockerExec(containerName, "git checkout main && git merge sandcastle/workflow-smoke-test/01 --no-edit");
@@ -289,7 +282,6 @@ async function main(): Promise<void> {
       level: "success",
       headline: "Slice 01 passed all 6 Docker gates & merged to main",
       detail: `Coverage ${q1.coveragePercent}% · AST Mutation Kill ${q1.mutationScore}% · Adversarial challenge resolved before merge.`,
-      technicalLog: check1.out.slice(-900),
     });
     await sleep(STEP_DELAY_MS);
 
@@ -360,7 +352,6 @@ async function main(): Promise<void> {
       level: "challenge",
       headline: "DriftWatchdog stopped thrashing & auto-split oversized ticket",
       detail: "Worker repeated identical failing test calls 4x. Watchdog aborted it and split the ticket into sub-slices 03 & 04.",
-      technicalLog: splitRes.out,
     });
 
     // Cycle 2: Register sub-slices 03 & 04
@@ -370,18 +361,14 @@ async function main(): Promise<void> {
     dashboard.upsertSlice(s3, {
       title: "03: Fail closed on empty verification channel",
       splitDepth: 1,
-      parentId: s2,
       stage: "implementing",
-      containerName,
       pmSummary: "Implementing focused sub-slice A (blank channel fail-closed check).",
       watchdog: { elapsedSec: 95, toolCalls: 8, diffLines: 38 },
     });
     dashboard.upsertSlice(s4, {
       title: "04: Fail closed on empty verification region",
       splitDepth: 1,
-      parentId: s2,
       stage: "queued",
-      containerName,
       pmSummary: "Waiting on sub-slice 03 to merge before starting.",
     });
     await sleep(STEP_DELAY_MS);
@@ -456,7 +443,6 @@ async function main(): Promise<void> {
     const check3 = dockerExec(containerName, "python scripts/check.py");
     if (check3.code !== 0) throw new Error(`Slice 3 check.py failed:\n${check3.out}`);
     const q3 = parseCheckMetrics(check3.out);
-    dashboard.recordQualityMetrics(q3.coveragePercent, q3.mutationScore);
 
     dockerExec(containerName, 'git add . && git commit -m "RALPH: workflow-smoke-test/03 - blank channel fail-closed"');
     dockerExec(containerName, "git checkout main && git merge sandcastle/workflow-smoke-test/03 --no-edit");
@@ -509,7 +495,6 @@ async function main(): Promise<void> {
       level: "challenge",
       headline: "Strict Test Guard blocked attempted test weakening inside Docker",
       detail: "Simulated agent removed an assertion on an existing test. `scripts/test_guard.py` caught it mechanically before merge.",
-      technicalLog: guardBlock.out,
     });
     await sleep(STEP_DELAY_MS);
 
@@ -598,7 +583,6 @@ async function main(): Promise<void> {
     const check4 = dockerExec(containerName, "python scripts/check.py");
     if (check4.code !== 0) throw new Error(`Slice 4 check.py failed:\n${check4.out}`);
     const q4 = parseCheckMetrics(check4.out);
-    dashboard.recordQualityMetrics(q4.coveragePercent, q4.mutationScore);
 
     dockerExec(containerName, 'git add . && git commit -m "RALPH: workflow-smoke-test/04 - blank region fail-closed"');
     dockerExec(containerName, "git checkout main && git merge sandcastle/workflow-smoke-test/04 --no-edit");
@@ -620,11 +604,6 @@ async function main(): Promise<void> {
     });
 
     console.log("\n=== SYNTHETIC DOCKER E2E TEST PASSED 100% ===");
-    console.log(`Dashboard URL: ${url}`);
-    if (KEEP_OPEN_SEC > 0) {
-      console.log(`Keeping PM Dashboard live for ${KEEP_OPEN_SEC}s so you can inspect it...`);
-      await sleep(KEEP_OPEN_SEC * 1000);
-    }
   } finally {
     try {
       execFileSync("docker", ["rm", "-f", containerName], { stdio: "ignore" });
@@ -632,7 +611,6 @@ async function main(): Promise<void> {
       // already stopped
     }
     rmSync(path.dirname(tmpRepo), { recursive: true, force: true });
-    await dashboard.close();
   }
 }
 

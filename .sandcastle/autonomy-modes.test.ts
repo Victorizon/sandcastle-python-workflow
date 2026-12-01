@@ -5,12 +5,6 @@ import path from "node:path";
 import test from "node:test";
 import { createAgent, createDockerSandbox, resolveAgentKind } from "./agent-factory.js";
 import {
-  checkCircuitBreaker,
-  loadGoalContract,
-  parseGoalCliArgs,
-  writeGoalReceipt,
-} from "./goal-core.js";
-import {
   buildJiraMarkup,
   renderPmHtmlReport,
   writePmHtmlReport,
@@ -23,88 +17,6 @@ import {
   computeDeterministicScore,
   renderPrototypeReport,
 } from "./prototype.js";
-
-test("goal-core supports configurable wall-clock cap including 0 (unlimited) and stall breakers", () => {
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "sandcastle-goal-"));
-  try {
-    const goalPath = path.join(tmp, "goal.json");
-    writeFileSync(
-      goalPath,
-      JSON.stringify({
-        name: "Test Goal",
-        slug: "test-goal",
-        verifyCommands: ["python scripts/check.py"],
-        maxTotalMinutes: 120,
-      }),
-      "utf8",
-    );
-
-    const parsedArgs = parseGoalCliArgs(["--goal", goalPath, "--max-minutes", "0"]);
-    const contract = loadGoalContract(parsedArgs.goalFile, parsedArgs.maxMinutes);
-    assert.equal(contract.maxTotalMinutes, 0);
-
-    // Unlimited time (0) does NOT trip wall-clock breaker even at 500 minutes
-    assert.equal(
-      checkCircuitBreaker({
-        elapsedMinutes: 500,
-        maxTotalMinutes: 0,
-        stalledCycles: 0,
-        maxStalledCycles: 2,
-        openReadyTickets: 1,
-        openHumanTickets: 0,
-      }),
-      null,
-    );
-
-    // Explicit time cap DOES trip when reached
-    const timeTrip = checkCircuitBreaker({
-      elapsedMinutes: 95,
-      maxTotalMinutes: 90,
-      stalledCycles: 0,
-      maxStalledCycles: 2,
-      openReadyTickets: 1,
-      openHumanTickets: 0,
-    });
-    assert.match(timeTrip ?? "", /Wall-clock budget reached/u);
-
-    // Zero-progress stall breaker trips at maxStalledCycles
-    const stallTrip = checkCircuitBreaker({
-      elapsedMinutes: 10,
-      maxTotalMinutes: 0,
-      stalledCycles: 2,
-      maxStalledCycles: 2,
-      openReadyTickets: 1,
-      openHumanTickets: 0,
-    });
-    assert.match(stallTrip ?? "", /Zero-progress stall breaker/u);
-
-    const receiptPath = writeGoalReceipt(
-      {
-        goalName: contract.name,
-        slug: contract.slug,
-        status: "GOAL_MET",
-        reason: "All checks passed",
-        startedAt: new Date().toISOString(),
-        finishedAt: new Date().toISOString(),
-        elapsedMinutes: 12.5,
-        cyclesRun: 2,
-        gapPlanRoundsUsed: 0,
-        headCommit: "abc1234",
-        lastEvaluation: {
-          met: true,
-          openReadyTickets: 0,
-          openHumanTickets: 0,
-          commandResults: [],
-        },
-      },
-      tmp,
-    );
-    const saved = JSON.parse(readFileSync(receiptPath, "utf8")) as { status: string };
-    assert.equal(saved.status, "GOAL_MET");
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-});
 
 test("prototype deterministic scorer rewards passing gates, high mutation score, and brevity", () => {
   const conciseWinner = computeDeterministicScore({
