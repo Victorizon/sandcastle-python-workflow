@@ -8,7 +8,7 @@ import * as sandcastle from "@ai-hero/sandcastle";
 import { Output } from "@ai-hero/sandcastle";
 import { z } from "zod";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
-import { type PMDashboard, STOP_REASON_LABELS, type StopReason, summarizeAgentEventForPm } from "./dashboard.js";
+import { STOP_REASON_LABELS, type StopReason } from "./dashboard.js";
 import type { RunTracer } from "./diagnostics.js";
 import { DriftDetectedError, type DriftKind, DriftWatchdog, parseGitNumstat } from "./drift-watchdog.js";
 import { notifyOperator } from "./notify-operator.js";
@@ -63,7 +63,6 @@ export type PlannedTicket = z.infer<typeof PlanSchema>["tickets"][number];
 export interface SliceRuntimeContext {
   readonly imageName: string;
   readonly pythonBin: string;
-  readonly dashboard: PMDashboard;
   readonly tracer: RunTracer;
 }
 
@@ -91,7 +90,6 @@ export function getBranchCheckpoint(branch: string): string | undefined {
 export function escalateTicketToHuman(
   ticketId: string,
   reason: string,
-  dashboard: PMDashboard,
   pythonBin: string,
   meta?: EscalationMeta,
 ): void {
@@ -108,21 +106,6 @@ export function escalateTicketToHuman(
   ].filter(Boolean);
   const fullReason = handoffParts.join(" | ");
 
-  dashboard.upsertSlice(ticketId, {
-    stage: "needs_human",
-    stopReason,
-    stopBadge,
-    lastPhase: meta?.lastPhase,
-    savedCheckpoint,
-    nextAction: meta?.nextAction,
-    pmSummary: stopBadge ? `${stopBadge}: ${reason}` : `Escalated to human review: ${reason}`,
-  });
-  dashboard.addEvent({
-    sliceId: ticketId,
-    level: "error",
-    headline: stopBadge ? `Stopped slice (${stopBadge})` : "Escalated slice to human attention",
-    detail: fullReason,
-  });
   void notifyOperator({
     level: "decision_needed",
     title: stopBadge ? `Slice ${ticketId} stopped (${stopBadge})` : `Slice ${ticketId} needs human decision`,
@@ -166,21 +149,15 @@ export async function handleDriftRemediation(
   console.warn(`  [DRIFT] ${ticket.id}: ${drift.message}`);
 
   if (ticket.splitDepth >= maxSplits) {
-    ctx.dashboard.recordChallenge(ticket.id, {
-      source: "drift_watchdog",
-      finding: `${drift.message} (max split depth ${maxSplits} reached)`,
-      outcome: "escalated",
-    });
     escalateTicketToHuman(
       ticket.id,
       `Drift Watchdog stopped ticket (${drift.message}). Already at split depth ${ticket.splitDepth}/${maxSplits}.`,
-      ctx.dashboard,
       ctx.pythonBin,
       {
         stopReason: "watchdog_limit_reached",
         lastPhase: "decompose",
         branch: ticket.branch,
-        nextAction: "Split ticket manually or adjust scope before re-running Factory.",
+        nextAction: "Split ticket manually or adjust scope before re-running Sandcastle.",
       },
     );
     ctx.tracer.recordSpan({
@@ -194,22 +171,12 @@ export async function handleDriftRemediation(
     return false;
   }
 
-  ctx.dashboard.recordChallenge(ticket.id, {
-    source: "drift_watchdog",
-    finding: `${drift.message} — waking Decomposer to split into smaller slices.`,
-    outcome: "split",
-  });
-  ctx.dashboard.upsertSlice(ticket.id, {
-    stage: "remediating",
-    pmSummary: "Stopped by Drift Watchdog — Decomposer breaking ticket into 2–3 smaller vertical slices.",
-  });
-
   try {
     const splitRun = await withTransientRetry(
       () =>
         sandcastle.run({
           sandbox: createDockerSandbox(ctx.imageName),
-          name: `Decomposer ${ticket.id}`,
+          name: `Splitter ${ticket.id}`,
           agent: createAgent("medium"),
           promptFile: "./.sandcastle/decompose-prompt.md",
           promptArgs: {
@@ -219,7 +186,7 @@ export async function handleDriftRemediation(
           },
           output: Output.object({ tag: "split", schema: SplitPlanSchema, maxRetries: 2 }),
         }),
-      { label: `Decomposer ${ticket.id}` },
+      { label: `Splitter ${ticket.id}` },
     );
 
     execFileSync(
@@ -237,16 +204,6 @@ export async function handleDriftRemediation(
       // Branch may not exist yet if drift occurred before first commit
     }
 
-    ctx.dashboard.upsertSlice(ticket.id, {
-      stage: "split",
-      pmSummary: `Auto-split into ${splitRun.output.subtickets.length} smaller sub-slices after drift detection.`,
-    });
-    ctx.dashboard.addEvent({
-      sliceId: ticket.id,
-      level: "challenge",
-      headline: `DriftWatchdog auto-split oversized ticket into ${splitRun.output.subtickets.length} slices`,
-      detail: drift.message,
-    });
     ctx.tracer.recordSpan({
       cycle,
       sliceId: ticket.id,
@@ -259,8 +216,7 @@ export async function handleDriftRemediation(
   } catch (err) {
     escalateTicketToHuman(
       ticket.id,
-      `Drift Watchdog fired (${drift.message}) and Decomposer failed (${err instanceof Error ? err.message : String(err)}).`,
-      ctx.dashboard,
+      `Drift Watchdog fired (${drift.message}) and Splitter failed (${err instanceof Error ? err.message : String(err)}).`,
       ctx.pythonBin,
     );
     ctx.tracer.recordSpan({
@@ -306,16 +262,6 @@ export async function runWatchedContainer(params: {
         path: params.logPath,
         onAgentStreamEvent: (ev) => {
           watchdog.onEvent(ev);
-          const pmNote = summarizeAgentEventForPm(ev);
-          if (pmNote) {
-            params.ctx.dashboard.upsertSlice(params.ticket.id, {
-              pmSummary: pmNote,
-              watchdog: {
-                elapsedSec: Math.round((Date.now() - params.startedAtMs) / 1000),
-                toolCalls: watchdog.toolCallCount,
-              },
-            });
-          }
         },
       },
     });
@@ -323,18 +269,6 @@ export async function runWatchedContainer(params: {
     const numstat = await sandbox.exec("git diff --numstat main..HEAD");
     const { files: diffFiles, lines: diffLines, weightedLines } = parseGitNumstat(numstat.stdout);
     const lastCtx = runResult.iterations.at(-1)?.contextWindow;
-    if (params.recordPostMetrics) {
-      const ctxPct =
-        lastCtx?.limit && lastCtx.limit > 0 ? Math.round((lastCtx.tokens / lastCtx.limit) * 100) : 0;
-      params.ctx.dashboard.upsertSlice(params.ticket.id, {
-        watchdog: {
-          elapsedSec: Math.round((Date.now() - params.startedAtMs) / 1000),
-          toolCalls: watchdog.toolCallCount,
-          diffLines,
-          contextPercent: ctxPct,
-        },
-      });
-    }
 
     const postMetrics = {
       diffFiles,
@@ -364,14 +298,6 @@ export async function runWatchedContainer(params: {
       return { ok: false, decomposed };
     }
     const softDiffWarning = watchdog.checkSoftDiffWarning(postMetrics);
-    if (softDiffWarning) {
-      params.ctx.dashboard.addEvent({
-        sliceId: params.ticket.id,
-        level: "warning",
-        headline: `Diff entered soft zone (${weightedLines} weighted lines) — delegating scope check to Reviewer`,
-        detail: softDiffWarning,
-      });
-    }
     params.ctx.tracer.recordSpan({
       cycle: params.cycle,
       sliceId: params.ticket.id,

@@ -5,8 +5,6 @@
   "scripts": {
     "start": "tsx temporal-run.ts",
     "prototype": "tsx prototype.ts",
-    "e2e": "tsx e2e-synthetic.ts",
-    "bench": "tsx bench.ts",
     "coach": "tsx coach.ts",
     "diagnose": "tsx diagnostics.ts",
     "temporal:worker": "tsx temporal-worker.ts",

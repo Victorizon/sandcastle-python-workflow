@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { PMDashboard, parseCheckMetrics } from "./dashboard.js";
+import { parseCheckMetrics } from "./dashboard.js";
 import { RunTracer } from "./diagnostics.js";
 import { mergeAndVerifyBatch } from "./merge-gate.js";
 import {
@@ -177,9 +177,8 @@ test("mergeAndVerifyBatch real git rollback restores HEAD and deletes untracked 
       encoding: "utf8",
     }).trim();
 
-    const dashboard = new PMDashboard({ mode: "factory", dockerImage: "test", maxCycles: 1 });
     const tracer = new RunTracer(logsDir, false);
-    const ctx: SliceRuntimeContext = { imageName: "test", pythonBin: PYTHON_BIN, dashboard, tracer };
+    const ctx: SliceRuntimeContext = { imageName: "test", pythonBin: PYTHON_BIN, tracer };
     const ticket: PlannedTicket = {
       id: "demo#1",
       title: "Bad merge",
@@ -187,7 +186,7 @@ test("mergeAndVerifyBatch real git rollback restores HEAD and deletes untracked 
       splitDepth: 0,
     };
 
-    const ok = await mergeAndVerifyBatch([ticket], 1, ctx, {
+    const res = await mergeAndVerifyBatch([ticket], 1, ctx, {
       getHeadSha: () => preMergeSha,
       runMerger: async () => {
         // Simulate Merger creating a broken commit AND leaving a stray untracked file
@@ -203,7 +202,7 @@ test("mergeAndVerifyBatch real git rollback restores HEAD and deletes untracked 
       escalate: () => {},
     });
 
-    assert.equal(ok, false);
+    assert.equal(res.ok, false);
     const headAfter = execFileSync("git", ["rev-parse", "HEAD"], {
       cwd: repoDir,
       encoding: "utf8",

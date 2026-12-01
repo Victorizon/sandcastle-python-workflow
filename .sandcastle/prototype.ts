@@ -1,5 +1,5 @@
 /**
- * Parallel "Design It Twice" Prototype Bake-Off (`npm --prefix .sandcastle run bakeoff`).
+ * Parallel "Design It Twice" `[P]` Prototype Comparison (`npm --prefix .sandcastle run prototype`).
  *
  * Implements Matt Pocock's `Design It Twice` + Sandcastle `session.fork()` fan-out:
  *   1. Shared Exploration (`parent` run) reads the codebase, GLOSSARY.md, ADRs, and fixtures once.
@@ -7,9 +7,9 @@
  *        - Variant A: Minimal deep module (1–2 entry points max, smallest line count)
  *        - Variant B: Declarative / data-driven rule table (extensible without branching sprawl)
  *        - Variant C: Strict ports & adapters (maximal boundary isolation & explicit error states)
- *   3. Deterministic 6-Gate Referee scores every variant (pass/fail, diff lines, coverage %, mutation kill %).
+ *   3. Deterministic 6-Gate Verifier scores every variant (pass/fail, diff lines, coverage %, mutation kill %).
  *   4. Fresh-Context Adversarial Judge (`high` effort + CODING_STANDARDS.md) ranks all 3 variants
- *      and writes `.sandcastle/logs/bakeoff-<slug>-YYYY-MM-DD.md` — leaving branches ready for your pick!
+ *      and writes `.sandcastle/logs/prototype-<slug>-YYYY-MM-DD.md` — leaving branches ready for your pick!
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -28,13 +28,13 @@ import { installGracefulShutdown, normalizeRepoCwd, withTransientRetry } from ".
 
 const IMAGE_NAME = process.env["SANDCASTLE_IMAGE"] ?? "sandcastle:python-codex";
 
-export interface BakeoffVariantSpec {
+export interface PrototypeVariantSpec {
   readonly label: "A" | "B" | "C";
   readonly name: string;
   readonly constraint: string;
 }
 
-export const DEFAULT_VARIANTS: readonly BakeoffVariantSpec[] = [
+export const DEFAULT_VARIANTS: readonly PrototypeVariantSpec[] = [
   {
     label: "A",
     name: "Minimal Deep Module",
@@ -67,7 +67,7 @@ export interface VariantScorecard {
   readonly deterministicRankScore: number;
 }
 
-export const BakeoffJudgementSchema = z.object({
+export const PrototypeJudgementSchema = z.object({
   winner: z.enum(["A", "B", "C"]),
   ranking: z
     .array(
@@ -84,7 +84,7 @@ export const BakeoffJudgementSchema = z.object({
   mergeAction: z.string().min(1),
 });
 
-export type BakeoffJudgement = z.infer<typeof BakeoffJudgementSchema>;
+export type PrototypeJudgement = z.infer<typeof PrototypeJudgementSchema>;
 
 /**
  * Deterministic tie-breaker / baseline score (0..100) rewarding:
@@ -116,7 +116,7 @@ export function renderPrototypeReport(
   slug: string,
   brief: string,
   scorecards: readonly VariantScorecard[],
-  judgement: BakeoffJudgement,
+  judgement: PrototypeJudgement,
 ): string {
   const lines: string[] = [
     `# [P] ${slug} Prototype Comparison Report`,
@@ -331,7 +331,7 @@ async function runPrototype(): Promise<void> {
         },
         output: Output.object({
           tag: "judgement",
-          schema: BakeoffJudgementSchema,
+          schema: PrototypeJudgementSchema,
           maxRetries: 2,
         }),
       }),

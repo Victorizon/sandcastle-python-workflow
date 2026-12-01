@@ -16,17 +16,15 @@ Unconstrained LLM chats often get stuck in endless loops, weaken existing tests,
    - **Strict Anti-Tampering & Coverage Floor (`scripts/test_guard.py`)**: AST-verified lock preventing agents from deleting/renaming existing tests, reducing assertions, adding `skip`/`xfail`/`assert True`, editing historical fixture JSONs, or dropping coverage
    - **AST Mutation Checker (`scripts/mutation_check.py`)**: Injects real logic/fail-closed bugs into an isolated temp copy and verifies tests actually kill them (`>= 85%` kill rate)
 4. **Visible Local Tracker + GitHub Switchover** — `scripts/local_tracker.py` (`board`, `list --json`, `view`, `comment`, `set-status`, `resolve`, `export-github`) plus `.github/PULL_REQUEST_TEMPLATE.md`, `ci.yml`, and automated `ratchet-shrink.yml`.
-5. **Loop-Proof Sandcastle Orchestrator + Deterministic Drift Watchdog (`.sandcastle/`)** — TypeScript state machine (`run.ts` + `drift-watchdog.ts`) running Codex inside isolated Docker worktree containers with pre-baked `/opt/venv` tooling, read-only `~/.codex/auth.json` mount, live `AbortController` drift tripwires (wall-clock timeout, tool-call thrash, diff blast radius, context rot), 1-shot Decomposer auto-splitting (`decompose-prompt.md`, max depth 1), deterministic `sandbox.exec()` gates, and fresh-context adversarial review (`high` effort). Any cap or test-tamper triggers an automatic `ready-for-human` escalation.
+5. **Loop-Proof Sandcastle Orchestrator + Deterministic Drift Watchdog (`.sandcastle/`)** — Durable Temporal workflow runner (`temporal-run.ts` + `drift-watchdog.ts`) running Codex/Claude inside isolated Docker worktree containers with pre-baked `/opt/venv` tooling, read-only auth mount, live `AbortController` drift tripwires (wall-clock timeout, tool-call thrash, diff blast radius, context rot), Splitter auto-splitting (`decompose-prompt.md`, dotted IDs `01` → `01.1`, `01.2`), deterministic 6-gate `sandbox.exec()` verification, fresh-context adversarial Reviewer (`high` effort), Recovery Strategist with deterministic Strategic locks, and `[P]` Parallel Prototype comparison (`prototype.ts`).
 6. **Binary Readiness Verifier (`python scripts/verify_workflow_ready.py`)** — Confirms all layers pass before shipping real code.
 
 ## Quickstart (WSL2 + Docker Desktop)
 
-> **Interactive Visual Field Guide:** Open [docs/WORKFLOW_GUIDE.html](./docs/WORKFLOW_GUIDE.html) in any browser (offline, no server required) for a searchable handbook of all 14 features, 1-click copyable commands, and collapsible technical detail panels.
-
-See [DEPLOY_WORKFLOW.md](./DEPLOY_WORKFLOW.md) for the exact step-by-step setup, local smoke test, daily shipping loop, local `pre-commit`/`pre-push` branch locks (`scripts/branch_guard.py`), and 2-minute switch to server-enforced GitHub Issues & Actions. For multi-thousand-line legacy scripts, see [LEGACY_REFACTORING_PLAYBOOK.md](./LEGACY_REFACTORING_PLAYBOOK.md) and [docs/EASY_TO_CHANGE_GUIDE.md](./docs/EASY_TO_CHANGE_GUIDE.md). For Level 2 Goal Autonomy, Overnight Architecture Bots, Parallel Prototype Bake-Offs, Confidence Grading, and Agent Trust, see [docs/AUTONOMY_AND_BOTS_GUIDE.md](./docs/AUTONOMY_AND_BOTS_GUIDE.md).
+See [DEPLOY_WORKFLOW.md](./DEPLOY_WORKFLOW.md) for the exact step-by-step setup, local smoke test, daily shipping loop, local `pre-commit`/`pre-push` branch locks (`scripts/branch_guard.py`), and 2-minute switch to server-enforced GitHub Issues & Actions. For multi-thousand-line legacy scripts, see [LEGACY_REFACTORING_PLAYBOOK.md](./LEGACY_REFACTORING_PLAYBOOK.md) and [docs/EASY_TO_CHANGE_GUIDE.md](./docs/EASY_TO_CHANGE_GUIDE.md).
 
 ```bash
-# 1. Check prerequisites without changing anything (Python >= 3.11, Node >= 20, Git, Docker, Auth)
+# 1. Check prerequisites without changing anything (Python >= 3.11, Node >= 20, Git, Docker, Temporal, Auth)
 python scripts/setup.py --check-only
 
 # 2. One-command idempotent setup (.venv, hooks, .sandcastle npm, Docker image, readiness verifier)
@@ -34,6 +32,6 @@ python scripts/setup.py
 # Or without Docker / Node on restricted machines:
 # python scripts/setup.py --skip-docker
 
-# 3. Optional: run the real-Docker synthetic E2E test with live PM Mission Control Dashboard
-DASHBOARD_KEEP_OPEN_SEC=60 npm --prefix .sandcastle run e2e
+# 3. Run the supervised Temporal orchestrator for a feature goal
+npm --prefix .sandcastle run start -- --goal <slug>
 ```

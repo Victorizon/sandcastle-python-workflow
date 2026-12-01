@@ -100,7 +100,7 @@ async function ensureLocalTemporalServer(address: string): Promise<ChildProcess 
       );
     }
     if (await isPortOpen(host, port)) {
-      console.log("Local Temporal server ready (Web UI: http://localhost:8233).");
+      console.log("Local Temporal server ready (Workflows UI: http://localhost:8233/namespaces/default/workflows).");
       return child;
     }
     await new Promise((r) => setTimeout(r, 500));

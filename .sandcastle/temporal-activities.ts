@@ -8,7 +8,6 @@ import { mkdirSync } from "node:fs";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { Context } from "@temporalio/activity";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
-import { PMDashboard } from "./dashboard.js";
 import { RunTracer } from "./diagnostics.js";
 import { DEFAULT_DRIFT_CONFIG, DriftDetectedError, parseGitNumstat } from "./drift-watchdog.js";
 import { mergeAndVerifyBatch as runMergeGate } from "./merge-gate.js";
@@ -53,9 +52,8 @@ function toPlannedTicket(t: TrackerTicketSnapshot): PlannedTicket {
 }
 
 function makeRuntimeContext(imageName: string, pythonBin: string): SliceRuntimeContext {
-  const dashboard = new PMDashboard({ mode: "factory", dockerImage: imageName, maxCycles: 1 });
   const tracer = new RunTracer(".sandcastle/logs", false);
-  return { imageName, pythonBin, dashboard, tracer };
+  return { imageName, pythonBin, tracer };
 }
 
 function getBranchSha(branch: string): string | null {
@@ -386,20 +384,17 @@ export function createSandcastleActivities(): SandcastleActivities {
       heartbeat(`merge:wave-${wave}`);
       const ctx = makeRuntimeContext(imageName, pythonBin);
       const planned = tickets.map(toPlannedTicket);
-      const ok = await runMergeGate(planned, wave, ctx);
-      const state = ctx.dashboard.getState();
-      const shippedIds = state.slices.filter((s) => s.stage === "merged").map((s) => s.id);
-      const blockedIds = planned.map((t) => t.id).filter((id) => !shippedIds.includes(id));
-      if (ok && blockedIds.length === 0) {
-        return { shippedIds, blockedIds: [], rolledBack: false, hostOnlyFailure: false };
+      const result = await runMergeGate(planned, wave, ctx);
+      if (result.ok && result.blockedIds.length === 0) {
+        return { shippedIds: [...result.shippedIds], blockedIds: [], rolledBack: false, hostOnlyFailure: false };
       }
       const runtimeSignature = captureRuntimeSignature(pythonBin, imageName);
       return {
-        shippedIds,
-        blockedIds,
-        rolledBack: blockedIds.length > 0,
-        hostOnlyFailure: blockedIds.length > 0,
-        failureDetails: state.headline,
+        shippedIds: [...result.shippedIds],
+        blockedIds: [...result.blockedIds],
+        rolledBack: result.blockedIds.length > 0,
+        hostOnlyFailure: result.blockedIds.length > 0,
+        failureDetails: result.summary,
         runtimeSignature,
       };
     },

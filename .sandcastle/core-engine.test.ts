@@ -3,7 +3,6 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { PMDashboard } from "./dashboard.js";
 import { type PhaseSpan, RunTracer } from "./diagnostics.js";
 import { type MergeGateOps, mergeAndVerifyBatch } from "./merge-gate.js";
 import { assessTicketSizeRisk } from "./preflight.js";
@@ -17,9 +16,8 @@ import {
 function makeTempContext(): { ctx: SliceRuntimeContext; cleanup: () => void; readSpans: () => PhaseSpan[] } {
   const dir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-core-test-"));
   const tracer = new RunTracer(dir, false);
-  const dashboard = new PMDashboard({ mode: "temporal", dockerImage: "test-img", maxCycles: 2 });
   return {
-    ctx: { imageName: "test-img", pythonBin: "python", dashboard, tracer },
+    ctx: { imageName: "test-img", pythonBin: "python", tracer },
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
     readSpans: () =>
       readFileSync(tracer.traceFile, "utf8")
@@ -98,25 +96,25 @@ test("mergeAndVerifyBatch rolls back atomically on Merger crash, host gate failu
     // 2. Host check failure -> atomic rollback + escalate all slices + return false
     rollbacks.length = 0;
     escalations.length = 0;
-    const hostFailOk = await mergeAndVerifyBatch([TICKET_A], 2, ctx, {
+    const hostFailRes = await mergeAndVerifyBatch([TICKET_A], 2, ctx, {
       ...baseOps,
       runHostChecks: () => false,
     });
-    assert.equal(hostFailOk, false);
+    assert.equal(hostFailRes.ok, false);
     assert.deepEqual(rollbacks, ["abc1234deadbeef"]);
     assert.deepEqual(escalations, ["SLICE-1"]);
 
     // 3. Multi-branch Cross-Slice Auditor rejects -> atomic rollback, then salvages 1 clean solo slice and parks the other
     rollbacks.length = 0;
     escalations.length = 0;
-    const auditFailOk = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 3, ctx, {
+    const auditFailRes = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 3, ctx, {
       ...baseOps,
       runCrossSliceAudit: async () => REJECT_VERDICT,
     });
-    assert.equal(auditFailOk, true);
+    assert.equal(auditFailRes.ok, true);
     assert.deepEqual(rollbacks, ["abc1234deadbeef"]);
     assert.deepEqual(escalations, ["SLICE-2"]);
-    assert.equal(ctx.dashboard.getState().slices.find((s) => s.id === "SLICE-1")?.stage, "merged");
+    assert.deepEqual(auditFailRes.shippedIds, ["SLICE-1"]);
 
     const spans = readSpans();
     assert.ok(spans.some((s) => s.phase === "merge" && s.outcome === "rollback"));
@@ -190,10 +188,10 @@ test("Continuity upgrades: 2-branch host-check clash salvages clean slice solo a
       escalate: (id) => escalations.push(id),
     };
 
-    const ok = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 1, ctx, ops);
-    assert.equal(ok, true);
+    const res = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 1, ctx, ops);
+    assert.equal(res.ok, true);
     assert.deepEqual(escalations, ["SLICE-2"]);
-    assert.equal(ctx.dashboard.getState().slices.find((s) => s.id === "SLICE-1")?.stage, "merged");
+    assert.deepEqual(res.shippedIds, ["SLICE-1"]);
     assert.equal(rollbacks.length, 2); // 1 batch rollback + 1 solo rollback for SLICE-2
   } finally {
     cleanup();
