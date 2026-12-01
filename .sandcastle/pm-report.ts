@@ -26,7 +26,7 @@ export interface ReportSection {
 }
 
 export interface PmReportInput {
-  readonly kind: "factory" | "goal" | "nightly-arch" | "bakeoff" | "tuning" | "trust";
+  readonly kind: "factory" | "goal" | "prototype" | "trust";
   readonly slug: string;
   readonly title: string;
   readonly status: "success" | "attention" | "proposal" | "blocked";

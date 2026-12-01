@@ -176,6 +176,7 @@ export function writeTopDownDecisionBrief(params: {
         `Accept saved branch: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action approve_as_is${candidateSha ? ` --sha ${candidateSha}` : ""}\``,
         `Split slice: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action split\``,
         `Steer with 1-line hint: \`npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action retry_with_hint --hint "..."\``,
+        `Run [P] Parallel Prototype (3 isolated variants + Judge): \`npm --prefix .sandcastle run prototype -- --ticket ${ticket.id} --brief "${ticket.title}"\``,
       ];
 
   try {

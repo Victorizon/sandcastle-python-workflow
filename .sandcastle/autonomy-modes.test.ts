@@ -5,21 +5,11 @@ import path from "node:path";
 import test from "node:test";
 import { createAgent, createDockerSandbox, resolveAgentKind } from "./agent-factory.js";
 import {
-  computeDeterministicScore,
-  renderBakeoffReport,
-} from "./bakeoff.js";
-import {
   checkCircuitBreaker,
   loadGoalContract,
   parseGoalCliArgs,
   writeGoalReceipt,
 } from "./goal-core.js";
-import {
-  parseCliArgs as parseNightlyArchCliArgs,
-  rankChurnHotspots,
-  renderNightlyArchReport,
-  writeProposalsAsNeedsTriageTickets,
-} from "./nightly-arch.js";
 import {
   buildJiraMarkup,
   renderPmHtmlReport,
@@ -29,6 +19,10 @@ import {
   acquireRunLock,
   validatePlannedTicketsAgainstTracker,
 } from "./preflight.js";
+import {
+  computeDeterministicScore,
+  renderPrototypeReport,
+} from "./prototype.js";
 
 test("goal-core supports configurable wall-clock cap including 0 (unlimited) and stall breakers", () => {
   const tmp = mkdtempSync(path.join(os.tmpdir(), "sandcastle-goal-"));
@@ -112,48 +106,7 @@ test("goal-core supports configurable wall-clock cap including 0 (unlimited) and
   }
 });
 
-test("nightly-arch ranks Python churn hotspots and writes needs-triage tickets cleanly", () => {
-  const hotspots = rankChurnHotspots(
-    [
-      "src/app/processors/order_triage.py",
-      "README.md",
-      "src/app/processors/order_triage.py",
-      "src/app/adapters/external_client.py",
-      "tests_tooling/test_workflow_gates.py",
-    ].join("\n"),
-  );
-  assert.deepEqual(hotspots, [
-    { file: "src/app/processors/order_triage.py", touches: 2 },
-    { file: "src/app/adapters/external_client.py", touches: 1 },
-  ]);
-
-  const tmp = mkdtempSync(path.join(os.tmpdir(), "sandcastle-arch-"));
-  try {
-    const proposals = [
-      {
-        slug: "deepen-signal-check",
-        title: "Deepen signal validation seam",
-        strength: "strong" as const,
-        files: ["src/app/processors/order_triage.py"],
-        problem: "Scattered conditionals",
-        solution: "One pure validator helper",
-        benefits: "Higher locality and simpler tests",
-        acceptance_criteria: ["python scripts/check.py passes"],
-      },
-    ];
-    const files = writeProposalsAsNeedsTriageTickets(proposals, tmp);
-    assert.equal(files.length, 1);
-    const body = readFileSync(path.join(tmp, files[0] ?? ""), "utf8");
-    assert.ok(body.includes("**Status:** needs-triage"));
-
-    const report = renderNightlyArchReport("2026-11-27", hotspots, proposals, []);
-    assert.ok(report.includes("Deepen signal validation seam"));
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-});
-
-test("bakeoff deterministic scorer rewards passing gates, high mutation score, and brevity", () => {
+test("prototype deterministic scorer rewards passing gates, high mutation score, and brevity", () => {
   const conciseWinner = computeDeterministicScore({
     checkPassed: true,
     coveragePercent: 100,
@@ -176,7 +129,7 @@ test("bakeoff deterministic scorer rewards passing gates, high mutation score, a
   assert.ok(conciseWinner > bloatedPass);
   assert.ok(bloatedPass > failedVariant);
 
-  const md = renderBakeoffReport(
+  const md = renderPrototypeReport(
     "signal-parser",
     "Compare 3 signal parser architectures",
     [
@@ -306,14 +259,4 @@ test("agent-factory defaults to codex, honors SANDCASTLE_AGENT env var, and swit
     if (prev === undefined) delete process.env["SANDCASTLE_AGENT"];
     else process.env["SANDCASTLE_AGENT"] = prev;
   }
-});
-
-test("nightly-arch CLI parser ignores NaN numeric flags instead of disabling caps", () => {
-  const safe = parseNightlyArchCliArgs(["--max", "not-a-number", "--max-minutes", "abc"]);
-  assert.equal(safe.maxProposals, 2);
-  assert.equal(safe.maxMinutes, 240);
-
-  const clamped = parseNightlyArchCliArgs(["--max", "99", "--max-minutes", "999"]);
-  assert.equal(clamped.maxProposals, 3);
-  assert.equal(clamped.maxMinutes, 280);
 });

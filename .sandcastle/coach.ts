@@ -298,18 +298,7 @@ export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
     });
   }
 
-  // 5. 10-run Parameter Tuner unlock
-  if (signals.verifiedRunCount >= MIN_RUNS_FOR_TUNING) {
-    nudges.push({
-      priority: "tip",
-      title: `Parameter Tuner unlocked (${signals.verifiedRunCount} verified runs on disk)`,
-      detail:
-        "Generate safety-clamped DriftWatchdog & prompt tuning recommendations grounded in your p50/p90 history.",
-      command: "npm --prefix .sandcastle run tune",
-    });
-  }
-
-  // 6. Connected-component reminder (don't leave linked files behind!)
+  // 5. Connected-component reminder (don't leave linked files behind!)
   if (signals.connectedReminders && signals.connectedReminders.length > 0) {
     nudges.push({
       priority: "tip",
@@ -319,7 +308,7 @@ export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
     });
   }
 
-  // 7. Branch hygiene
+  // 6. Branch hygiene
   if (signals.staleWorkBranches >= 4) {
     nudges.push({
       priority: "tip",
@@ -335,9 +324,9 @@ export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
       priority: "tip",
       title: "Clean slate — pick your entry point for the next task",
       detail:
-        "Uncertain architecture? Run a 3-variant Prototype Bake-Off. Clear feature? Run /grill-me, freeze docs/specs/<slug>.md, and queue slices.",
+        "Uncertain architecture? Run a 3-variant [P] Parallel Prototype. Clear feature? Run /grill-me, freeze docs/specs/<slug>.md, and queue slices.",
       command:
-        'npm --prefix .sandcastle run bakeoff -- --slug next-design --brief "Compare 3 designs"',
+        'npm --prefix .sandcastle run prototype -- --slug next-design --brief "Compare 3 designs"',
     });
   }
 
@@ -345,24 +334,22 @@ export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
 }
 
 export function formatEndOfRunFooter(params: {
-  readonly kind: "factory" | "goal" | "nightly-arch" | "bakeoff" | "tuning";
+  readonly kind: "factory" | "goal" | "prototype";
   readonly reportPath: string;
   readonly extraCommand?: string;
 }): string {
   const lines = [
     "",
-    "--- Shadow Guide (Next Best Steps) ---",
+    "--- Workflow Coach (Next Best Steps) ---",
     `1. Read your styled PM HTML report (1-click Copy Jira Markup): ${params.reportPath}`,
   ];
   if (params.kind === "factory" || params.kind === "goal") {
     lines.push(
       "2. After reviewing the diff, log a 5s Human Reality Check: npm --prefix .sandcastle run rate -- --latest --verdict good|tweak|rework",
     );
-  } else if (params.kind === "nightly-arch") {
-    lines.push("2. Triage the proposals on your local board: python scripts/local_tracker.py board");
-  } else if (params.kind === "bakeoff") {
+  } else if (params.kind === "prototype") {
     lines.push(
-      "2. Inspect the winning prototype branch diff before building cleanly on a feature branch.",
+      "2. Inspect the winning [P] prototype branch diff before building cleanly on a feature branch.",
     );
   }
   if (params.extraCommand) {
@@ -381,7 +368,7 @@ export function formatCoachOutput(
 ): string {
   const lines: string[] = [
     "",
-    "=== Shadow Guide · Workflow Coach ===",
+    "=== Workflow Coach ===",
     `Branch: ${signals.currentBranch} | Agent Trust: ${signals.trust.trustScore}/100 (${signals.trust.tier})`,
     `Tickets: ${signals.openReadyTickets} ready-for-agent · ${signals.openHumanTickets} ready-for-human · ${signals.openTriageTickets} needs-triage`,
     "",
