@@ -159,8 +159,10 @@ export function renderPrototypeReport(
     judgement.mergeAction,
     "",
     "```bash",
-    `# Inspect the winning branch diff before merging or reimplementing cleanly:`,
+    `# Inspect the winning branch diff:`,
     `git diff main..prototype/${slug}-${judgement.winner.toLowerCase()}`,
+    `# Or preview promoting it back into a paused Temporal slice (dry-run):`,
+    `npm --prefix .sandcastle run temporal:cli -- promote <sliceWorkflowId> --ticket ${slug} --branch prototype/${slug}-${judgement.winner.toLowerCase()}`,
     "```",
     "",
   );

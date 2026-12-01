@@ -21,6 +21,7 @@ flowchart LR
     n_sandcastle_pm_report_ts[".sandcastle/pm-report.ts"]
     n_sandcastle_pow_verifier_ts[".sandcastle/pow-verifier.ts"]
     n_sandcastle_preflight_ts[".sandcastle/preflight.ts"]
+    n_sandcastle_prototype_handoff_ts[".sandcastle/prototype-handoff.ts"]
     n_sandcastle_prototype_ts[".sandcastle/prototype.ts"]
     n_sandcastle_resilience_ts[".sandcastle/resilience.ts"]
     n_sandcastle_slice_container_ts[".sandcastle/slice-container.ts"]
@@ -127,6 +128,7 @@ flowchart LR
   n_sandcastle_pow_verifier_ts --> n_sandcastle_resilience_ts
   n_sandcastle_preflight_ts -.-> n_state_sandcastle_logs
   n_sandcastle_preflight_ts -.-> n_state_scratch
+  n_sandcastle_prototype_handoff_ts -.-> n_state_sandcastle_logs
   n_sandcastle_prototype_judge_prompt_md --> n_scripts_check_py
   n_sandcastle_prototype_variant_prompt_md --> n_scripts_check_py
   n_sandcastle_prototype_ts --> n_sandcastle_agent_factory_ts
@@ -175,6 +177,7 @@ flowchart LR
   n_sandcastle_temporal_activities_ts --> n_scripts_local_tracker_py
   n_sandcastle_temporal_activities_ts --> n_scripts_test_guard_py
   n_sandcastle_temporal_activities_ts -.-> n_state_sandcastle_logs
+  n_sandcastle_temporal_cli_ts --> n_sandcastle_prototype_handoff_ts
   n_sandcastle_temporal_cli_ts --> n_sandcastle_resilience_ts
   n_sandcastle_temporal_cli_ts --> n_sandcastle_temporal_types_ts
   n_sandcastle_temporal_cli_ts --> n_sandcastle_temporal_workflows_ts

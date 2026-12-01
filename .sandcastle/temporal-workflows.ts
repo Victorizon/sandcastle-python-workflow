@@ -69,6 +69,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
   let strategistProposal: StrategistProposal | null = null;
   let reviewRoundsUsed = 0;
   let phaseSeq = 0;
+  let appliedHandoffKey: string | null = null;
   let phase: SliceStateSnapshot["phase"] = "reconcile";
   let lastSummary = `Starting slice ${ticket.id}`;
 
@@ -84,20 +85,14 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
   };
 
   const finish = (
-    outcome: SliceWorkflowResult["outcome"],
-    summary: string,
-    sha: string | null = candidateSha,
-    findings: readonly FindingRecord[] = openFindings,
-  ): SliceWorkflowResult => ({
-    ticketId: ticket.id,
-    branch: ticket.branch,
-    candidateSha: sha,
-    outcome,
-    summary,
-    openFindings: findings,
-  });
+    outcome: SliceWorkflowResult["outcome"], summary: string,
+    sha: string | null = candidateSha, findings: readonly FindingRecord[] = openFindings,
+  ): SliceWorkflowResult => ({ ticketId: ticket.id, branch: ticket.branch, candidateSha: sha, outcome, summary, openFindings: findings });
 
-  setHandler(humanDecisionSignal, (decision) => { pendingDecision = decision; });
+  setHandler(humanDecisionSignal, (decision) => {
+    if (decision.action === "promote_prototype" && decision.prototypeHandoff?.handoffKey === appliedHandoffKey) return;
+    pendingDecision = decision;
+  });
   setHandler(getSliceStateQuery, () => ({
     ticketId: ticket.id, title: ticket.title, branch: ticket.branch, phase,
     baseSha, candidateSha, verifiedSha, powStatus, reviewRoundsUsed,
@@ -293,16 +288,22 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
       if (splitRes.decomposed) { phase = "decomposed"; return finish("decomposed", splitRes.summary, null); }
       return awaitHumanDecision(`Split failed: ${splitRes.summary}`);
     }
+    if (decision.action === "promote_prototype") {
+      const h = decision.prototypeHandoff;
+      if (!h?.stagedCandidateSha) return awaitHumanDecision("Missing stagedCandidateSha for promote_prototype.");
+      appliedHandoffKey = h.handoffKey;
+      candidateSha = h.stagedCandidateSha; verifiedSha = null; powStatus = "pending"; powEvidence = "";
+      reviewRoundsUsed = 0; openFindings = []; softDiffWarning = null; budgetRemaining = Math.max(budgetRemaining, 2);
+      lastSummary = `Promoted prototype ${h.sourceBranch}@${h.sourceSha.slice(0, 12)} -> ${h.stagedCandidateSha.slice(0, 12)}`;
+      await notifyParentPhase("verify");
+      return null;
+    }
     if (decision.action === "retry_with_hint") {
       phase = "fix";
       budgetRemaining = Math.max(budgetRemaining, 1);
-      const fixRes = await activities.runFixPhase({
-        ticket, imageName, source: "Human operator hint", details: decision.hint ?? reason,
-      });
+      const fixRes = await activities.runFixPhase({ ticket, imageName, source: "Human operator hint", details: decision.hint ?? reason });
       candidateSha = fixRes.candidateSha ?? candidateSha;
-      verifiedSha = null;
-      powStatus = "pending";
-      reviewRoundsUsed = Math.max(0, reviewRoundsUsed - 1);
+      verifiedSha = null; powStatus = "pending"; reviewRoundsUsed = Math.max(0, reviewRoundsUsed - 1);
       return null;
     }
     phase = decision.action === "skip" ? "skipped" : "aborted";

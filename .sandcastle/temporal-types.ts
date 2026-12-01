@@ -34,14 +34,26 @@ export type HumanDecisionAction =
   | "approve_as_is"
   | "approve_diff_exception"
   | "retry_with_hint"
+  | "promote_prototype"
   | "split"
   | "skip"
   | "abort";
+
+export interface PrototypeHandoffSignal {
+  readonly handoffKey: string;
+  readonly sourceBranch: string;
+  readonly sourceSha: string;
+  readonly stagedCandidateSha: string;
+  readonly backupRef?: string | null;
+  readonly reportPath?: string;
+  readonly receiptPath?: string;
+}
 
 export interface HumanDecision {
   readonly action: HumanDecisionAction;
   readonly hint?: string;
   readonly approvedSha?: string;
+  readonly prototypeHandoff?: PrototypeHandoffSignal;
 }
 
 export interface FindingRecord {
