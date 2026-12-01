@@ -337,7 +337,7 @@ def test_local_tracker_auto_split_creates_subtickets_and_enforces_max_depth(
     )
     assert split_res.returncode == 0
     created = json.loads(split_res.stdout)["created"]
-    assert created == ["workflow-smoke-test/02", "workflow-smoke-test/03"]
+    assert created == ["workflow-smoke-test/01.1", "workflow-smoke-test/01.2"]
 
     listed = subprocess.run(
         [
@@ -355,12 +355,12 @@ def test_local_tracker_auto_split_creates_subtickets_and_enforces_max_depth(
         check=True,
     )
     ready = json.loads(listed.stdout)
-    assert [t["id"] for t in ready] == ["workflow-smoke-test/02", "workflow-smoke-test/03"]
+    assert [t["id"] for t in ready] == ["workflow-smoke-test/01.1", "workflow-smoke-test/01.2"]
     assert ready[0]["open_blockers"] == []
-    assert ready[1]["open_blockers"] == ["workflow-smoke-test/02"]
+    assert ready[1]["open_blockers"] == ["workflow-smoke-test/01.1"]
     assert ready[0]["split_depth"] == 1
 
-    # Hard cap: attempting to split a depth-1 child ticket again MUST fail
+    # Hard cap: attempting to split a depth-1 child ticket again MUST fail at max-depth=1
     second_split = subprocess.run(
         [
             sys.executable,
@@ -368,7 +368,7 @@ def test_local_tracker_auto_split_creates_subtickets_and_enforces_max_depth(
             "--root",
             str(repo),
             "split",
-            "workflow-smoke-test/02",
+            "workflow-smoke-test/01.1",
             "--plan-json",
             str(plan_file),
         ],
@@ -378,6 +378,29 @@ def test_local_tracker_auto_split_creates_subtickets_and_enforces_max_depth(
     )
     assert second_split.returncode == 1
     assert "split_depth=1 >= max=1" in second_split.stderr
+
+    # With --max-depth 2, splitting 01.2 produces 01.2.1 and 01.2.2!
+    nested_split = subprocess.run(
+        [
+            sys.executable,
+            tracker,
+            "--root",
+            str(repo),
+            "split",
+            "workflow-smoke-test/01.2",
+            "--plan-json",
+            str(plan_file),
+            "--max-depth",
+            "2",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(nested_split.stdout)["created"] == [
+        "workflow-smoke-test/01.2.1",
+        "workflow-smoke-test/01.2.2",
+    ]
 
 
 def test_gauntlet_blocks_tampering_with_harness_and_coverage_baseline(tmp_path: Path) -> None:
@@ -582,10 +605,10 @@ def test_local_tracker_split_repoints_downstream_blockers_and_detects_cycles(
         check=True,
     )
     payload = json.loads(split_res.stdout)
-    assert payload["created"] == ["workflow-smoke-test/03", "workflow-smoke-test/04"]
+    assert payload["created"] == ["workflow-smoke-test/01.1", "workflow-smoke-test/01.2"]
     assert payload["repointed_downstream"] == ["workflow-smoke-test/02"]
 
-    # Ticket 02 MUST now be blocked by 03 and 04 (NOT unblocked prematurely!)
+    # Ticket 02 MUST now be blocked by 01.1 and 01.2 (NOT unblocked prematurely!)
     listed = subprocess.run(
         [sys.executable, tracker, "--root", str(repo), "list", "--json"],
         capture_output=True,
@@ -594,12 +617,12 @@ def test_local_tracker_split_repoints_downstream_blockers_and_detects_cycles(
     )
     by_id = {item["id"]: item for item in json.loads(listed.stdout)}
     assert by_id["workflow-smoke-test/02"]["open_blockers"] == [
-        "workflow-smoke-test/03",
-        "workflow-smoke-test/04",
+        "workflow-smoke-test/01.1",
+        "workflow-smoke-test/01.2",
     ]
 
-    # Introduce a circular dependency (03 blocked by 02, while 02 is blocked by 03) -> MUST fail
-    t3 = next(issues_dir.glob("03-*.md"))
+    # Introduce a circular dependency (01.1 blocked by 02, while 02 is blocked by 01.1) -> MUST fail
+    t3 = next(issues_dir.glob("01.1-*.md"))
     t3.write_text(
         t3.read_text(encoding="utf-8").replace(
             "**Blocked by:** None (can start immediately)", "**Blocked by:** 02"
@@ -614,6 +637,65 @@ def test_local_tracker_split_repoints_downstream_blockers_and_detects_cycles(
     )
     assert cycle_res.returncode == 1
     assert "Circular ticket dependency detected" in cycle_res.stderr
+
+
+def test_local_tracker_renumber_migrates_legacy_flat_splits_retroactively(tmp_path: Path) -> None:
+    repo = _init_temp_git_repo(tmp_path)
+    tracker = str(repo / "scripts" / "local_tracker.py")
+    issues_dir = repo / ".scratch" / "workflow-smoke-test" / "issues"
+    # Simulate an ongoing legacy project with flat sequential splits (03, 04 from 01; 05 from 04)
+    (issues_dir / "02-downstream.md").write_text(
+        "# 02: Downstream\n\n**Blocked by:** 03, 05\n\n**Status:** ready-for-agent\n",
+        encoding="utf-8",
+    )
+    (issues_dir / "03-part-a.md").write_text(
+        "# 03: Part A\n\n**Parent ticket:** workflow-smoke-test/01\n\n"
+        "**Blocked by:** None\n\n**Status:** resolved\n",
+        encoding="utf-8",
+    )
+    (issues_dir / "04-part-b.md").write_text(
+        "# 04: Part B\n\n**Parent ticket:** workflow-smoke-test/01\n\n"
+        "**Blocked by:** 03\n\n**Status:** split\n",
+        encoding="utf-8",
+    )
+    (issues_dir / "05-sub-b1.md").write_text(
+        "# 05: Sub B1\n\n**Parent ticket:** workflow-smoke-test/04\n\n"
+        "**Blocked by:** 03\n\n**Status:** ready-for-agent\n",
+        encoding="utf-8",
+    )
+
+    dry = subprocess.run(
+        [sys.executable, tracker, "--root", str(repo), "renumber"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "DRY-RUN" in dry.stdout
+    assert (issues_dir / "05-sub-b1.md").exists()  # Dry-run must not mutate files!
+
+    applied = subprocess.run(
+        [sys.executable, tracker, "--root", str(repo), "renumber", "--apply"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "APPLIED" in applied.stdout
+    assert (issues_dir / "01.1-part-a.md").exists()
+    assert (issues_dir / "01.2-part-b.md").exists()
+    assert (issues_dir / "01.2.1-sub-b1.md").exists()
+
+    listed = subprocess.run(
+        [sys.executable, tracker, "--root", str(repo), "list", "--json"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    by_id = {item["id"]: item for item in json.loads(listed.stdout)}
+    assert by_id["workflow-smoke-test/02"]["blocked_by"] == [
+        "workflow-smoke-test/01.1",
+        "workflow-smoke-test/01.2.1",
+    ]
+    assert by_id["workflow-smoke-test/01.2.1"]["parent_id"] == "workflow-smoke-test/01.2"
 
 
 def test_local_tracker_parses_numeric_feature_slug_and_cross_feature_blockers(

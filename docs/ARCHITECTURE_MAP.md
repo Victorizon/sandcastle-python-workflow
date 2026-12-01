@@ -79,6 +79,7 @@ flowchart LR
     n_scripts_setup_py["scripts/setup.py"]
     n_scripts_test_guard_py["scripts/test_guard.py"]
     n_scripts_test_quality_ast_py["scripts/test_quality_ast.py"]
+    n_scripts_tracker_renumber_py["scripts/tracker_renumber.py"]
     n_scripts_upstream_report_py["scripts/upstream_report.py"]
     n_scripts_venv_run_py["scripts/venv_run.py"]
     n_scripts_verify_workflow_ready_py["scripts/verify_workflow_ready.py"]
