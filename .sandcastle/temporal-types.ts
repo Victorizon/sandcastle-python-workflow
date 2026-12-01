@@ -109,6 +109,7 @@ export interface GitReconcileResult {
   readonly candidateSha: string | null;
   readonly hasUncommittedEdits: boolean;
   readonly strategicReasons?: readonly string[];
+  readonly oversizedReasons?: readonly string[];
 }
 
 export interface BuilderPhaseResult {

@@ -89,7 +89,7 @@ test("Shadow Guide matches ready ticket recommendation to earned Level 2 Autonom
   });
 
   const nudges = buildCoachNudges(signals);
-  assert.ok(nudges.some((n) => n.title.includes("Level 2 Goal Autonomy unlocked")));
+  assert.ok(nudges.some((n) => n.title.includes("launch supervised Temporal runner")));
 
   const footer = formatEndOfRunFooter({
     kind: "goal",

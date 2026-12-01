@@ -180,12 +180,11 @@ Watch the deterministic outer loop execute:
      ```bash
      npm --prefix .sandcastle run temporal:run -- --goal <slug> --concurrency 2
      ```
-   - When a slice pauses on a **Recovery Strategist** creative proposal, inspect or approve with 1 command:
+   - When a slice pauses on a **Recovery Strategist** decision brief, inspect or approve with 1 command:
      ```bash
      npm --prefix .sandcastle run temporal:cli -- status <sliceWorkflowId> --slice
      npm --prefix .sandcastle run temporal:cli -- signal <sliceWorkflowId> --action approve_diff_exception --sha <sha>
      ```
-   - *(Lightweight 1-shot fallback without Temporal: `npm --prefix .sandcastle run factory`.)*
 3. **Upgrading an Existing Adopted Repo After a Fresh Pull:**
    ```bash
    # In your toolbox clone:

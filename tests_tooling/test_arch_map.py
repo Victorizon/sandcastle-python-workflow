@@ -32,7 +32,7 @@ def test_arch_map_check_passes_and_includes_cross_language_wiring() -> None:
     assert "```mermaid" in map_text
     assert "ci.yml" in map_text
     assert "scripts/check.py" in map_text
-    assert ".sandcastle/run.ts" in map_text
+    assert ".sandcastle/temporal-run.ts" in map_text
 
 
 def test_arch_map_impact_flags_cross_language_callers() -> None:

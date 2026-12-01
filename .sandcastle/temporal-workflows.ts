@@ -111,11 +111,14 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
   baseSha = gitState.baseSha;
   candidateSha = gitState.candidateSha;
   if (verifiedSha && verifiedSha !== candidateSha) verifiedSha = null;
-  if (!candidateSha && gitState.strategicReasons && gitState.strategicReasons.length > 0) {
-    const waitRes = await awaitHumanDecision(
-      `Upfront Strategic Router flagged ${ticket.id}: ${gitState.strategicReasons.join("; ")}`,
-    );
+  if (!candidateSha && gitState.strategicReasons?.length) {
+    const waitRes = await awaitHumanDecision(`Upfront Strategic Router flagged ${ticket.id}: ${gitState.strategicReasons.join("; ")}`);
     if (waitRes) return waitRes;
+  }
+  if (!candidateSha && ticket.splitDepth === 0 && gitState.oversizedReasons?.length) {
+    phase = "split";
+    const splitRes = await activities.runSplitPhase({ ticket, imageName, reason: `Pre-flight sizing gate: ${gitState.oversizedReasons.join("; ")}` });
+    if (splitRes.decomposed) { phase = "decomposed"; return finish("decomposed", splitRes.summary, null); }
   }
 
   // 2. Builder phase (skipped when a valid candidate commit already exists on the branch).
@@ -222,15 +225,10 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     budgetRemaining -= 1;
     lastSummary = `Running Fixer for Reviewer round ${reviewRoundsUsed}`;
     const fixRes = await activities.runFixPhase({
-      ticket,
-      imageName,
-      source: `Adversarial Reviewer (round ${reviewRoundsUsed})`,
+      ticket, imageName, source: `Adversarial Reviewer (round ${reviewRoundsUsed})`,
       details: openFindings.map((f) => `- ${f.summary}${f.repro ? ` [repro: ${f.repro}]` : ""}`).join("\n"),
     });
-    if (fixRes.decomposed) {
-      phase = "decomposed";
-      return finish("decomposed", "Auto-split during review Fixer.", null);
-    }
+    if (fixRes.decomposed) { phase = "decomposed"; return finish("decomposed", "Auto-split during review Fixer.", null); }
     candidateSha = fixRes.candidateSha ?? candidateSha;
     softDiffWarning = fixRes.softDiffWarning ?? softDiffWarning;
     verifiedSha = null;

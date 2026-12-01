@@ -294,7 +294,7 @@ async function runSoloFallbackMerges(params: {
   return { shipped, blocked };
 }
 
-export function finalizeFactoryReport(dashboard: PMDashboard): void {
+function _finalizeFactoryReport(dashboard: PMDashboard): void {
   const finalState = dashboard.getState();
   const recorded = recordFactoryRun(finalState);
   const { verifiedRuns } = loadVerifiedRunHistory();
