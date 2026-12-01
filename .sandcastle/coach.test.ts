@@ -61,14 +61,13 @@ test("Shadow Guide prioritizes human blockers, branch safety, latest PM report, 
   assert.ok(titles.some((t) => t.includes("latest PM HTML report")));
   assert.ok(titles.some((t) => t.includes("Human Reality Check")));
   assert.ok(titles.some((t) => t.includes("Hypothesis fuzzing")));
-  assert.ok(titles.some((t) => t.includes("Parameter Tuner unlocked")));
 
   const rendered = formatCoachOutput(signals, nudges);
-  assert.ok(rendered.includes("Shadow Guide"));
+  assert.ok(rendered.includes("Workflow Coach"));
   assert.ok(rendered.includes(".sandcastle/logs/reports/goal-parser-2026-11-28.html"));
 });
 
-test("Shadow Guide matches ready ticket recommendation to earned Level 2 Autonomy Tier", () => {
+test("Workflow Coach recommends single supervised Temporal runner for ready tickets", () => {
   const signals = baseSignals({
     openReadyTickets: 3,
     verifiedRunCount: 12,
@@ -92,12 +91,11 @@ test("Shadow Guide matches ready ticket recommendation to earned Level 2 Autonom
   assert.ok(nudges.some((n) => n.title.includes("launch supervised Temporal runner")));
 
   const footer = formatEndOfRunFooter({
-    kind: "goal",
-    reportPath: ".sandcastle/logs/reports/goal-demo-2026-11-28.html",
+    kind: "prototype",
+    reportPath: ".sandcastle/logs/reports/prototype-01-2-2026-11-28.html",
   });
-  assert.ok(footer.includes("Shadow Guide"));
-  assert.ok(footer.includes("goal-demo-2026-11-28.html"));
-  assert.ok(footer.includes("run rate"));
+  assert.ok(footer.includes("Workflow Coach"));
+  assert.ok(footer.includes("prototype-01-2-2026-11-28.html"));
 });
 
 test("pickContextualTip matches concise loading-screen tips to prompt context and rotates by default", () => {

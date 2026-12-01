@@ -39,6 +39,7 @@ A slice needs triage for ticket `{{TICKET_ID}}` (`{{TICKET_TITLE}}`) on branch `
    - For **ANY** `"strategic"` issue, creative/custom solution, or zero-budget stop, you **MUST** set `mode: "creative_requires_approval"`.
 3. **Top-Down Narrative (Required whenever routing to the human):**
    - Start from the **Main Goal** (from `<feature-spec>`), trickle down to **Where We Are in the Journey** (from `<work-tree-board>`: what already shipped, which slice we are on, what downstream slices are waiting), explain **What Happened in Plain English** (translating deep technical details into concrete behavior & risk — zero unexplained jargon), and give **2–3 clear Options** with tradeoffs and a recommendation.
+   - When the blocker is an **unclear design or competing architectural approach**, include running a throwaway parallel **`[P]` Prototype** (`npm --prefix .sandcastle run prototype -- --ticket {{TICKET_ID}} --brief "<design question>"`) as one of the options so 3 isolated containers test competing solutions and a Judge ranks them against the spec.
 
 # OUTPUT
 

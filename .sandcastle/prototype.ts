@@ -112,14 +112,14 @@ export function computeDeterministicScore(input: {
   return Number(score.toFixed(1));
 }
 
-export function renderBakeoffReport(
+export function renderPrototypeReport(
   slug: string,
   brief: string,
   scorecards: readonly VariantScorecard[],
   judgement: BakeoffJudgement,
 ): string {
   const lines: string[] = [
-    `# Design-It-Twice Prototype Bake-Off Report: \`${slug}\``,
+    `# [P] ${slug} Prototype Comparison Report`,
     "",
     `> **Problem Brief:** ${brief}`,
     `> **Adversarial Judge Winner:** **Variant ${judgement.winner}**`,
@@ -171,13 +171,24 @@ function makeDocker() {
   return createDockerSandbox(IMAGE_NAME);
 }
 
-function parseBakeoffArgs(argv: readonly string[]): { readonly slug: string; readonly brief: string } {
-  let slug = "design-bakeoff";
+function parsePrototypeArgs(argv: readonly string[]): {
+  readonly slug: string;
+  readonly displayLabel: string;
+  readonly brief: string;
+} {
+  let slug = "design-prototype";
+  let displayLabel = "design-prototype";
   let brief = "";
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
-    if (arg === "--slug" && next) {
+    if (arg === "--ticket" && next) {
+      const code = next.includes("/") ? next.split("/").at(-1)! : next;
+      displayLabel = code;
+      slug = code.toLowerCase().replaceAll(/[^a-z0-9-]+/gu, "-");
+      i += 1;
+    } else if (arg === "--slug" && next) {
+      displayLabel = next;
       slug = next.toLowerCase().replaceAll(/[^a-z0-9-]+/gu, "-");
       i += 1;
     } else if (arg === "--brief" && next) {
@@ -188,32 +199,32 @@ function parseBakeoffArgs(argv: readonly string[]): { readonly slug: string; rea
   if (!brief) {
     throw new Error('Missing required `--brief "<problem statement>"` argument.');
   }
-  return { slug, brief };
+  return { slug, displayLabel, brief };
 }
 
 async function main(): Promise<void> {
   normalizeRepoCwd();
   assertCleanGitWorktree();
-  const releaseLock = acquireRunLock(REPO_MUTATION_LOCK, "bakeoff");
+  const releaseLock = acquireRunLock(REPO_MUTATION_LOCK, "prototype");
   const uninstallShutdown = installGracefulShutdown(() => releaseLock());
   try {
-    await runBakeoff();
+    await runPrototype();
   } finally {
     uninstallShutdown();
     releaseLock();
   }
 }
 
-async function runBakeoff(): Promise<void> {
-  const { slug, brief } = parseBakeoffArgs(process.argv.slice(2));
-  console.log(`\n=== Parallel Prototype Bake-Off: ${slug} ===`);
+async function runPrototype(): Promise<void> {
+  const { slug, displayLabel, brief } = parsePrototypeArgs(process.argv.slice(2));
+  console.log(`\n=== [P] ${displayLabel} Parallel Prototype Run ===`);
 
   // Phase 1: Shared exploration session
   const parent = await withTransientRetry(
     () =>
       sandcastle.run({
         sandbox: makeDocker(),
-        name: `Bakeoff Explorer (${slug})`,
+        name: `[P] ${displayLabel} Explorer`,
         agent: createAgent("medium"),
         prompt: [
           `Explore this repo (read GLOSSARY.md, docs/adr/, src/, and tests/) to understand the constraints for:`,
@@ -222,7 +233,7 @@ async function runBakeoff(): Promise<void> {
         ].join("\n"),
         maxIterations: 1,
       }),
-    { label: `Bakeoff Explorer (${slug})` },
+    { label: `[P] ${displayLabel} Explorer` },
   );
 
   // Phase 2: Parallel fork fan-out on 3 DISTINCT prototype branches (each guarded by DriftWatchdog)
@@ -310,9 +321,9 @@ async function runBakeoff(): Promise<void> {
     () =>
       sandcastle.run({
         sandbox: makeDocker(),
-        name: `Bakeoff Judge (${slug})`,
+        name: `[P] ${displayLabel} Judge`,
         agent: createAgent("high"),
-        promptFile: "./.sandcastle/bakeoff-judge-prompt.md",
+        promptFile: "./.sandcastle/prototype-judge-prompt.md",
         promptArgs: {
           PROBLEM_BRIEF: brief,
           SCORECARDS_JSON: JSON.stringify(scorecards, null, 2),
@@ -324,18 +335,18 @@ async function runBakeoff(): Promise<void> {
           maxRetries: 2,
         }),
       }),
-    { label: `Bakeoff Judge (${slug})` },
+    { label: `[P] ${displayLabel} Judge` },
   );
 
   const logsDir = path.join(".sandcastle", "logs");
   mkdirSync(logsDir, { recursive: true });
   const dateTag = new Date().toISOString().slice(0, 10);
-  const reportPath = path.join(logsDir, `bakeoff-${slug}-${dateTag}.md`);
-  writeFileSync(reportPath, renderBakeoffReport(slug, brief, scorecards, judgeRun.output), "utf8");
+  const reportPath = path.join(logsDir, `prototype-${slug}-${dateTag}.md`);
+  writeFileSync(reportPath, renderPrototypeReport(displayLabel, brief, scorecards, judgeRun.output), "utf8");
   const htmlPath = writePmHtmlReport({
-    kind: "bakeoff",
+    kind: "prototype",
     slug,
-    title: `Design-It-Twice Bake-Off: ${slug}`,
+    title: `[P] ${displayLabel} Prototype Comparison`,
     status: "proposal",
     statusLabel: `Winner: Variant ${judgeRun.output.winner}`,
     executiveSummary: `${brief} — Adversarial Judge selected Variant ${judgeRun.output.winner}. ${judgeRun.output.hybridRecommendation}`,
@@ -367,9 +378,9 @@ async function runBakeoff(): Promise<void> {
     ],
   });
   console.log(
-    `\n=== Bake-Off Winner: Variant ${judgeRun.output.winner} ===\nReport: ${reportPath}\nPM HTML: ${htmlPath}` +
+    `\n=== [P] ${displayLabel} Prototype Winner: Variant ${judgeRun.output.winner} ===\nReport: ${reportPath}\nPM HTML: ${htmlPath}` +
       formatEndOfRunFooter({
-        kind: "bakeoff",
+        kind: "prototype",
         reportPath: htmlPath,
         extraCommand: `git diff main..prototype/${slug}-${judgeRun.output.winner.toLowerCase()}`,
       }),
