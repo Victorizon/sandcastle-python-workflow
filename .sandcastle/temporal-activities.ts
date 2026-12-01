@@ -14,7 +14,7 @@ import { DEFAULT_DRIFT_CONFIG, DriftDetectedError, parseGitNumstat } from "./dri
 import { mergeAndVerifyBatch as runMergeGate } from "./merge-gate.js";
 import { notifyOperator as dispatchOperatorNotification } from "./notify-operator.js";
 import { formatPowEvidenceForReviewer, runSliceProofOfWork } from "./pow-verifier.js";
-import { assessStrategicRisk, commitScratchState } from "./preflight.js";
+import { assessStrategicRisk, assessTicketSizeRisk, commitScratchState } from "./preflight.js";
 import { resolvePythonBin } from "./resilience.js";
 import {
   type PlannedTicket,
@@ -171,6 +171,7 @@ export function createSandcastleActivities(): SandcastleActivities {
         encoding: "utf8",
       }).trim();
       let strategicReasons: readonly string[] = [];
+      let oversizedReasons: readonly string[] = [];
       if (ticketId) {
         try {
           const md = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticketId], {
@@ -178,6 +179,7 @@ export function createSandcastleActivities(): SandcastleActivities {
             stdio: ["pipe", "pipe", "pipe"],
           });
           strategicReasons = assessStrategicRisk(md).reasons;
+          oversizedReasons = assessTicketSizeRisk(md).reasons;
         } catch {
           // Non-fatal if ticket markdown cannot be read
         }
@@ -187,6 +189,7 @@ export function createSandcastleActivities(): SandcastleActivities {
         candidateSha,
         hasUncommittedEdits: porcelain.length > 0,
         strategicReasons,
+        oversizedReasons,
       };
     },
 

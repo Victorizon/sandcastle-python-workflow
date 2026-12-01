@@ -187,7 +187,7 @@ export function writePriorArtDecisionCard(
   return filePath;
 }
 
-export async function runPreflightPriorArtResearch(params: {
+async function _runPreflightPriorArtResearch(params: {
   readonly name: string;
   readonly slug: string;
   readonly specFile?: string;

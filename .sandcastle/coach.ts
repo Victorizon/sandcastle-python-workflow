@@ -278,25 +278,14 @@ export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
     });
   }
 
-  // 4. Ticket queue matched to earned Agent Trust Tier
+  // 4. Ticket queue -> single supervised Temporal runner
   if (signals.openReadyTickets > 0 && signals.openHumanTickets === 0) {
-    if (signals.trust.tier === "Goal Autonomy Ready (Level 2)") {
-      nudges.push({
-        priority: "recommended",
-        title: `${signals.openReadyTickets} slice(s) ready — Level 2 Goal Autonomy unlocked (${signals.trust.trustScore}/100)`,
-        detail:
-          "Freeze your /grill-me decisions in docs/specs/<slug>.md, link specFile in goal.json, and run unattended Goal Autonomy.",
-        command:
-          "npm --prefix .sandcastle run goal -- --goal .sandcastle/goal.json --max-minutes 0",
-      });
-    } else {
-      nudges.push({
-        priority: "recommended",
-        title: `${signals.openReadyTickets} slice(s) ready — run Level 1 Factory (${signals.trust.tier})`,
-        detail: `Current trust is ${signals.trust.trustScore}/100 (${signals.verifiedRunCount}/${MIN_RUNS_FOR_TUNING} runs). Use Factory with the Live Mission Control Dashboard.`,
-        command: "npm --prefix .sandcastle run factory",
-      });
-    }
+    nudges.push({
+      priority: "recommended",
+      title: `${signals.openReadyTickets} slice(s) ready — launch supervised Temporal runner`,
+      detail: `Current trust is ${signals.trust.trustScore}/100 (${signals.verifiedRunCount}/${MIN_RUNS_FOR_TUNING} runs). Auto-starts local Temporal server + Work-Tree UI (:8233) with deterministic Strategic locks and notifications.`,
+      command: "npm --prefix .sandcastle run temporal:run -- --goal <slug> --concurrency 2",
+    });
   }
 
   if (signals.openTriageTickets > 0) {

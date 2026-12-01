@@ -1,27 +1,64 @@
 /**
- * One-command Temporal launcher for Sandcastle Factory (`npm --prefix .sandcastle run temporal:run`).
+ * Single Supervised Temporal Runner for Sandcastle (`npm --prefix .sandcastle run temporal:run` / `start`).
  *
  * Automatically:
- *   1. Checks if a local Temporal server is reachable on `localhost:7233`; if not, spawns
- *      `temporal server start-dev --db-filename .sandcastle/temporal.db` in the background.
- *   2. Starts the Sandcastle Temporal Worker in-process.
- *   3. Starts (or reconnects to) `goalWorkflow` and prints the Temporal Web UI link (`:8233`).
- *   4. Shuts down gracefully on completion or SIGINT/SIGTERM.
+ *   1. Runs upfront safety preflight checks (HOME, Codex/Claude auth, Docker daemon, clean git worktree, cycle check).
+ *   2. Acquires the shared repo mutation lock (`REPO_MUTATION_LOCK`).
+ *   3. Starts local `temporal server start-dev --db-filename .sandcastle/temporal.db` if port 7233 isn't up.
+ *   4. Boots the in-process Worker, starts/reconnects `goalWorkflow`, prints the Work-Tree Web UI (`:8233`),
+ *      and writes an end-of-run PM HTML summary report.
  */
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import net from "node:net";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
-import { normalizeRepoCwd } from "./resilience.js";
+import { resolveAgentKind } from "./agent-factory.js";
+import { writePmHtmlReport } from "./pm-report.js";
+import { REPO_MUTATION_LOCK, acquireRunLock, assertCleanGitWorktree } from "./preflight.js";
+import { normalizeRepoCwd, resolvePythonBin } from "./resilience.js";
 import { createSandcastleActivities } from "./temporal-activities.js";
-import { TEMPORAL_TASK_QUEUE } from "./temporal-types.js";
+import { type GoalStateSnapshot, TEMPORAL_TASK_QUEUE } from "./temporal-types.js";
 import { goalWorkflow } from "./temporal-workflows.js";
 
 function readFlag(args: readonly string[], name: string): string | undefined {
   const idx = args.indexOf(name);
   return idx >= 0 ? args[idx + 1] : undefined;
+}
+
+function runPreflightChecks(pythonBin: string): void {
+  if (!process.env["HOME"]) {
+    throw new Error(
+      "HOME is unset. Run inside WSL2 (recommended) or set HOME=$env:USERPROFILE so Sandcastle SessionStore works.",
+    );
+  }
+  const agentKind = resolveAgentKind();
+  if (agentKind === "claude") {
+    const claudeCreds = path.join(process.env["HOME"], ".claude", ".credentials.json");
+    if (!existsSync(claudeCreds) && !process.env["CLAUDE_CODE_OAUTH_TOKEN"] && !existsSync(".sandcastle/.env")) {
+      throw new Error(`Missing Claude credentials at ${claudeCreds} (or CLAUDE_CODE_OAUTH_TOKEN in .sandcastle/.env).`);
+    }
+  } else {
+    const authPath = path.join(process.env["HOME"], ".codex", "auth.json");
+    if (!existsSync(authPath)) {
+      throw new Error(`Missing Codex auth file at ${authPath}. Run \`codex login\` in WSL2 first.`);
+    }
+  }
+  try {
+    execFileSync("docker", ["info"], { stdio: "ignore" });
+  } catch {
+    throw new Error("Docker daemon is not reachable. Start Docker Desktop with WSL2 integration.");
+  }
+  assertCleanGitWorktree();
+  try {
+    execFileSync(pythonBin, ["scripts/local_tracker.py", "check-cycles"], { stdio: "pipe" });
+  } catch (err) {
+    const e = err as { stderr?: Buffer | string };
+    throw new Error(`Ticket dependency cycle detected:\n${String(e.stderr ?? "")}`);
+  }
 }
 
 function isPortOpen(host: string, port: number, timeoutMs = 600): Promise<boolean> {
@@ -72,6 +109,39 @@ async function ensureLocalTemporalServer(address: string): Promise<ChildProcess 
   throw new Error(`Timed out waiting for local Temporal server on ${address}.`);
 }
 
+function writeSummaryReport(finalState: GoalStateSnapshot): string {
+  const status =
+    finalState.outcome === "goal_complete"
+      ? "success"
+      : finalState.outcome === "awaiting_human" || finalState.outcome === "resumable_pause"
+        ? "attention"
+        : "blocked";
+  return writePmHtmlReport({
+    kind: "factory",
+    slug: finalState.goalId,
+    title: `Sandcastle Supervised Run: ${finalState.goalId}`,
+    status,
+    statusLabel: finalState.outcome,
+    executiveSummary: finalState.summary,
+    metrics: [
+      { label: "Outcome", value: finalState.outcome },
+      { label: "Waves Run", value: String(finalState.wave) },
+      { label: "Resolved", value: `${finalState.resolvedIds.length} / ${finalState.totalTickets}` },
+      { label: "Awaiting Human", value: String(finalState.awaitingHumanIds.length) },
+    ],
+    sections: [
+      {
+        heading: "Work Tree Snapshot",
+        bullets: [
+          `Resolved: ${finalState.resolvedIds.join(", ") || "(none)"}`,
+          `Awaiting Human: ${finalState.awaitingHumanIds.join(", ") || "(none)"}`,
+          `Blocked by Dependencies: ${finalState.blockedIds.join(", ") || "(none)"}`,
+        ],
+      },
+    ],
+  });
+}
+
 async function main(): Promise<void> {
   normalizeRepoCwd();
   const args = process.argv.slice(2);
@@ -81,6 +151,10 @@ async function main(): Promise<void> {
     );
     return;
   }
+
+  const pythonBin = resolvePythonBin();
+  runPreflightChecks(pythonBin);
+  const releaseLock = acquireRunLock(REPO_MUTATION_LOCK, "temporal");
 
   const address = process.env["TEMPORAL_ADDRESS"] ?? "localhost:7233";
   const namespace = process.env["TEMPORAL_NAMESPACE"] ?? "default";
@@ -106,6 +180,7 @@ async function main(): Promise<void> {
   const cleanup = (): void => {
     worker.shutdown();
     if (serverProc && serverProc.exitCode === null) serverProc.kill();
+    releaseLock();
   };
   process.once("SIGINT", cleanup);
   process.once("SIGTERM", cleanup);
@@ -119,7 +194,7 @@ async function main(): Promise<void> {
           workflowId: goalId,
           args: [{ goalId, imageName, maxConcurrency, maxWaves }],
         });
-        console.log(`Started Goal Workflow: ${handle.workflowId}`);
+        console.log(`Started Supervised Goal Workflow: ${handle.workflowId}`);
       } catch (err) {
         if (err instanceof WorkflowExecutionAlreadyStartedError) {
           handle = client.workflow.getHandle(goalId);
@@ -132,21 +207,22 @@ async function main(): Promise<void> {
       return handle.result();
     });
 
-    console.log(`\nGoal [${finalState.goalId}] finished with outcome: ${finalState.outcome}`);
+    const reportPath = writeSummaryReport(finalState);
+    console.log(`\nGoal [${finalState.goalId}] finished: ${finalState.outcome}`);
     console.log(`Summary: ${finalState.summary}`);
+    console.log(`PM HTML Report: ${reportPath}`);
     if (finalState.outcome !== "goal_complete") {
-      console.log(
-        `Inspect state: npm --prefix .sandcastle run temporal:cli -- status ${finalState.goalId}`,
-      );
+      console.log(`Inspect state: npm --prefix .sandcastle run temporal:cli -- status ${finalState.goalId}`);
     }
   } finally {
     await clientConnection.close();
     await nativeConnection.close();
     if (serverProc && serverProc.exitCode === null) serverProc.kill();
+    releaseLock();
   }
 }
 
 main().catch((err) => {
-  console.error("Temporal launcher failed:", err instanceof Error ? err.message : String(err));
+  console.error("Temporal runner failed:", err instanceof Error ? err.message : String(err));
   process.exit(1);
 });

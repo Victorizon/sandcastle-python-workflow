@@ -31,7 +31,7 @@ export const GoalContractSchema = z.object({
 
 export type GoalContract = z.infer<typeof GoalContractSchema>;
 
-export const GapPlanSchema = z.object({
+const _GapPlanSchema = z.object({
   diagnosis: z.string().min(1),
   tickets: z
     .array(
