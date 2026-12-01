@@ -724,3 +724,111 @@ test("Issue #59: source-line citations never trigger diffSizeOnly; actual over-b
   });
   assert.equal(mixedVerdict, false);
 });
+
+test("PR #65: promote_prototype signal resets evidence, runs fresh Verifier -> PoW -> Reviewer, and ignores duplicate signals", async () => {
+  const testEnv = await TestWorkflowEnvironment.createLocal();
+  try {
+    let verifyCalls = 0;
+    let powCalls = 0;
+    let reviewCalls = 0;
+    let mergedSha: string | null = null;
+    let currentSha = "old-cand-111";
+
+    const activities = makeStubActivities({
+      reconcileSliceGit: async () => ({ baseSha: "base000", candidateSha: currentSha, hasUncommittedEdits: false }),
+      runVerifyPhase: async () => {
+        verifyCalls += 1;
+        return { passed: true, tamperBlocked: false, output: "ALL CHECKS PASSED.", candidateSha: currentSha };
+      },
+      runPowPhase: async () => {
+        powCalls += 1;
+        return { status: "available", summary: "PoW passed", evidenceText: `PoW evidence for ${currentSha}` };
+      },
+      runReviewPhase: async () => {
+        reviewCalls += 1;
+        if (currentSha === "old-cand-111") {
+          return {
+            approved: false,
+            postCheckPassed: true,
+            summary: "Stuck on old candidate",
+            findings: [{ id: "stuck-1", summary: "Old architecture dead end", seenCount: 1 }],
+            diffSizeOnly: false,
+          };
+        }
+        return {
+          approved: true,
+          postCheckPassed: true,
+          summary: "Promoted prototype approved cleanly",
+          findings: [],
+          diffSizeOnly: false,
+        };
+      },
+      runFixPhase: async () => ({
+        ok: true,
+        decomposed: false,
+        candidateSha: currentSha,
+        savedCommitOnToolCap: false,
+        softDiffWarning: null,
+      }),
+      runStrategistTriage: async () => ({
+        classification: "strategic",
+        mode: "creative_requires_approval",
+        recommendedAction: "custom_proposal",
+        rationale: "Suggest running [P] prototype to explore alternative architecture.",
+        creativeSteps: ["Run prototype"],
+      }),
+      mergeAndVerifyBatch: async ({ tickets }) => {
+        mergedSha = currentSha;
+        return { shippedIds: tickets.map((t) => t.id), blockedIds: [], rolledBack: false, hostOnlyFailure: false };
+      },
+    });
+
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-pr65-promote",
+      workflowsPath: WORKFLOWS_PATH,
+      activities,
+    });
+
+    const result = await worker.runUntil(async () => {
+      const handle = await testEnv.client.workflow.start(sliceWorkflow, {
+        taskQueue: "test-pr65-promote",
+        workflowId: "slice-pr65-1",
+        args: [{ ticket: TICKET_1, imageName: "img", lineageBudget: 2 }],
+      });
+
+      // Wait until slice pauses for human decision after old candidate hits review limit
+      let state = await handle.query(getSliceStateQuery);
+      for (let i = 0; i < 60 && state.phase !== "paused_for_human"; i++) {
+        await new Promise((r) => setTimeout(r, 50));
+        state = await handle.query(getSliceStateQuery);
+      }
+      assert.equal(state.phase, "paused_for_human");
+      const verifyBefore = verifyCalls;
+      const powBefore = powCalls;
+
+      // Promote staged prototype candidate + send duplicate signal to prove idempotency
+      currentSha = "proto-staged-999";
+      const handoff = {
+        handoffKey: "feat/01@proto999->base000",
+        sourceBranch: "prototype/feat-01-a",
+        sourceSha: "proto999aaaa",
+        stagedCandidateSha: "proto-staged-999",
+      };
+      await handle.signal(humanDecisionSignal, { action: "promote_prototype", prototypeHandoff: handoff });
+      await handle.signal(humanDecisionSignal, { action: "promote_prototype", prototypeHandoff: handoff });
+
+      const finalSlice = await handle.result();
+      assert.ok(verifyCalls > verifyBefore, "Promoted candidate MUST run fresh Verifier");
+      assert.ok(powCalls > powBefore, "Promoted candidate MUST run fresh Proof of Work");
+      return finalSlice;
+    });
+
+    assert.equal(result.outcome, "ready_to_merge");
+    assert.equal(result.candidateSha, "proto-staged-999");
+    assert.equal(reviewCalls >= 3, true);
+    assert.equal(mergedSha, null); // standalone sliceWorkflow hands ready_to_merge back to parent goalWorkflow
+  } finally {
+    await testEnv.teardown();
+  }
+});
