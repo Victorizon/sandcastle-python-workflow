@@ -34,6 +34,10 @@ function initTempTrackerWorkspace(): { dir: string; cleanup: () => void } {
     path.join(REPO_ROOT, "scripts", "local_tracker.py"),
     path.join(dir, "scripts", "local_tracker.py"),
   );
+  copyFileSync(
+    path.join(REPO_ROOT, "scripts", "tracker_renumber.py"),
+    path.join(dir, "scripts", "tracker_renumber.py"),
+  );
   writeFileSync(
     path.join(dir, ".scratch", "demo", "issues", "01-parser.md"),
     [
