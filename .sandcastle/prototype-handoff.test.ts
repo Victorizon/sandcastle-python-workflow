@@ -6,7 +6,10 @@ import path from "node:path";
 import test from "node:test";
 import {
   applyPrototypeHandoff,
+  classifyVariantOutcome,
+  extractExplorerSummaryFromLog,
   formatPrototypePreview,
+  isSessionCaptureError,
   previewPrototypeHandoff,
 } from "./prototype-handoff.js";
 
@@ -187,4 +190,33 @@ test("PR #65: supports promoting a prototype variant from a separate local check
     rmSync(mainRepo, { recursive: true, force: true });
     rmSync(separateCheckout, { recursive: true, force: true });
   }
+});
+
+test("Issue #69: detects Docker WSL2 SessionCaptureError, preserves Explorer log, and decouples branch commits from transcript export", () => {
+  const sessionErr = new Error(
+    "SessionCaptureError: mount /tmp/x:/proc/self/fd/12, flags: 0x5000: no such file or directory",
+  );
+  assert.equal(isSessionCaptureError(sessionErr), true);
+  assert.equal(isSessionCaptureError(new Error("Normal syntax failure")), false);
+
+  assert.match(extractExplorerSummaryFromLog("  Seam A -> Seam B  "), /Seam A -> Seam B/u);
+  assert.match(extractExplorerSummaryFromLog("   "), /no log text captured/u);
+
+  // Committed branch + SessionCaptureError => branch preserved, session marked session_export_failed (NOT stopped_early)
+  const committedButExportFailed = classifyVariantOutcome({
+    hasCommit: true,
+    commitSha: "abc1234",
+    error: sessionErr,
+  });
+  assert.equal(committedButExportFailed.hasCommit, true);
+  assert.equal(committedButExportFailed.commitSha, "abc1234");
+  assert.equal(committedButExportFailed.sessionStatus, "session_export_failed");
+
+  // Non-session error => stopped_early
+  const realStop = classifyVariantOutcome({
+    hasCommit: false,
+    commitSha: null,
+    error: new Error("Drift watchdog aborted"),
+  });
+  assert.equal(realStop.sessionStatus, "stopped_early");
 });

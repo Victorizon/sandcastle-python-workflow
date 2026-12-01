@@ -328,3 +328,47 @@ export function formatPrototypePreview(p: PrototypeHandoffPreview, sliceWorkflow
     `  ${applyCmd}`,
   ].join("\n");
 }
+
+export type VariantSessionStatus = "ok" | "session_export_failed" | "stopped_early";
+
+export function isSessionCaptureError(err: unknown): boolean {
+  const name = err instanceof Error ? err.name : "";
+  const msg = err instanceof Error ? err.message : String(err);
+  return /SessionCaptureError|\/proc\/self\/fd|session\s*(capture|export)|docker\s+cp.*(session|rollout|jsonl)/iu.test(
+    `${name} ${msg}`,
+  );
+}
+
+export function extractExplorerSummaryFromLog(logText: string): string {
+  const trimmed = logText.trim();
+  if (!trimmed) return "(Explorer completed; no log text captured.)";
+  return trimmed.length > 4000 ? trimmed.slice(-4000) : trimmed;
+}
+
+export function classifyVariantOutcome(params: {
+  readonly hasCommit: boolean;
+  readonly commitSha: string | null;
+  readonly error: unknown;
+}): {
+  readonly hasCommit: boolean;
+  readonly commitSha: string | null;
+  readonly sessionStatus: VariantSessionStatus;
+} {
+  if (!params.error) {
+    return { hasCommit: params.hasCommit, commitSha: params.commitSha, sessionStatus: "ok" };
+  }
+  const sessionStatus: VariantSessionStatus = isSessionCaptureError(params.error)
+    ? "session_export_failed"
+    : "stopped_early";
+  return { hasCommit: params.hasCommit, commitSha: params.commitSha, sessionStatus };
+}
+
+export function inspectBranchCommit(
+  branch: string,
+  repoDir = process.cwd(),
+): { readonly hasCommit: boolean; readonly commitSha: string | null } {
+  const count = Number(tryGit(["rev-list", "--count", `main..${branch}`], repoDir) ?? "0");
+  if (!Number.isFinite(count) || count <= 0) return { hasCommit: false, commitSha: null };
+  const sha = tryGit(["rev-parse", "--short", branch], repoDir);
+  return { hasCommit: true, commitSha: sha };
+}

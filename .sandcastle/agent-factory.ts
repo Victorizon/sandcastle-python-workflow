@@ -22,20 +22,22 @@ export function resolveAgentKind(cliArg?: string): AgentKind {
 export function createAgent(
   effort: "low" | "medium" | "high" = "medium",
   kind: AgentKind = resolveAgentKind(),
+  opts?: { readonly captureSessions?: boolean },
 ) {
+  const captureSessions = opts?.captureSessions ?? process.env["SANDCASTLE_CAPTURE_SESSIONS"] !== "0";
   if (kind === "claude") {
     const claudeModel = process.env["CLAUDE_MODEL"] ?? "sonnet";
     return sandcastle.claudeCode(claudeModel, {
       effort,
       permissionMode: "bypassPermissions",
-      captureSessions: true,
+      captureSessions,
     });
   }
   const codexModel = process.env["CODEX_MODEL"] ?? "gpt-5.4";
   return sandcastle.codex(codexModel, {
     effort,
     approvalsReviewer: "auto_review",
-    captureSessions: true,
+    captureSessions,
   });
 }
 
