@@ -137,6 +137,7 @@ flowchart LR
   n_sandcastle_prototype_ts --> n_sandcastle_drift_watchdog_ts
   n_sandcastle_prototype_ts --> n_sandcastle_pm_report_ts
   n_sandcastle_prototype_ts --> n_sandcastle_preflight_ts
+  n_sandcastle_prototype_ts --> n_sandcastle_prototype_handoff_ts
   n_sandcastle_prototype_ts --> n_sandcastle_prototype_judge_prompt_md
   n_sandcastle_prototype_ts --> n_sandcastle_resilience_ts
   n_sandcastle_prototype_ts --> n_scripts_check_py

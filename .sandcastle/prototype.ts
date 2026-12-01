@@ -12,7 +12,7 @@
  *      and writes `.sandcastle/logs/prototype-<slug>-YYYY-MM-DD.md` — leaving branches ready for your pick!
  */
 
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as sandcastle from "@ai-hero/sandcastle";
@@ -24,6 +24,13 @@ import { parseCheckMetrics } from "./dashboard.js";
 import { DriftWatchdog, parseGitNumstat } from "./drift-watchdog.js";
 import { writePmHtmlReport } from "./pm-report.js";
 import { REPO_MUTATION_LOCK, acquireRunLock, assertCleanGitWorktree } from "./preflight.js";
+import {
+  type VariantSessionStatus,
+  classifyVariantOutcome,
+  extractExplorerSummaryFromLog,
+  inspectBranchCommit,
+  isSessionCaptureError,
+} from "./prototype-handoff.js";
 import { installGracefulShutdown, normalizeRepoCwd, withTransientRetry } from "./resilience.js";
 
 const IMAGE_NAME = process.env["SANDCASTLE_IMAGE"] ?? "sandcastle:python-codex";
@@ -59,6 +66,8 @@ export interface VariantScorecard {
   readonly variant: "A" | "B" | "C";
   readonly name: string;
   readonly branch: string;
+  readonly commitSha?: string | null;
+  readonly sessionStatus?: VariantSessionStatus;
   readonly checkPassed: boolean;
   readonly diffFiles: number;
   readonly diffLines: number;
@@ -177,10 +186,14 @@ function parsePrototypeArgs(argv: readonly string[]): {
   readonly slug: string;
   readonly displayLabel: string;
   readonly brief: string;
+  readonly noFork: boolean;
+  readonly explorerSummaryPath?: string;
 } {
   let slug = "design-prototype";
   let displayLabel = "design-prototype";
   let brief = "";
+  let noFork = false;
+  let explorerSummaryPath: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     const next = argv[i + 1];
@@ -196,12 +209,17 @@ function parsePrototypeArgs(argv: readonly string[]): {
     } else if (arg === "--brief" && next) {
       brief = next;
       i += 1;
+    } else if (arg === "--no-fork") {
+      noFork = true;
+    } else if (arg === "--explorer-summary" && next) {
+      explorerSummaryPath = next;
+      i += 1;
     }
   }
   if (!brief) {
     throw new Error('Missing required `--brief "<problem statement>"` argument.');
   }
-  return { slug, displayLabel, brief };
+  return { slug, displayLabel, brief, noFork, explorerSummaryPath };
 }
 
 async function main(): Promise<void> {
@@ -218,56 +236,83 @@ async function main(): Promise<void> {
 }
 
 async function runPrototype(): Promise<void> {
-  const { slug, displayLabel, brief } = parsePrototypeArgs(process.argv.slice(2));
+  const { slug, displayLabel, brief, noFork, explorerSummaryPath } = parsePrototypeArgs(process.argv.slice(2));
+  const logsDir = path.join(".sandcastle", "logs");
+  mkdirSync(logsDir, { recursive: true });
+  const explorerLogPath = path.join(logsDir, `prototype-${slug}-explorer.log`);
   console.log(`\n=== [P] ${displayLabel} Parallel Prototype Run ===`);
 
-  // Phase 1: Shared exploration session
-  const parent = await withTransientRetry(
-    () =>
-      sandcastle.run({
-        sandbox: makeDocker(),
-        name: `[P] ${displayLabel} Explorer`,
-        agent: createAgent("medium"),
-        prompt: [
-          `Explore this repo (read GLOSSARY.md, docs/adr/, src/, and tests/) to understand the constraints for:`,
-          brief,
-          `Do NOT edit any files yet. Summarize the existing seams and constraints, then output <promise>COMPLETE</promise>.`,
-        ].join("\n"),
-        maxIterations: 1,
-      }),
-    { label: `[P] ${displayLabel} Explorer` },
-  );
+  // Phase 1: Shared exploration session (preserves log & falls back to fresh variants on SessionCaptureError)
+  let parent: Awaited<ReturnType<typeof sandcastle.run>> | null = null;
+  let explorerSummary = "";
+  if (explorerSummaryPath && existsSync(explorerSummaryPath)) {
+    explorerSummary = extractExplorerSummaryFromLog(readFileSync(explorerSummaryPath, "utf8"));
+    console.log(`  Using saved Explorer summary: ${explorerSummaryPath}`);
+  } else {
+    try {
+      parent = await withTransientRetry(
+        () =>
+          sandcastle.run({
+            sandbox: makeDocker(),
+            name: `[P] ${displayLabel} Explorer`,
+            agent: createAgent("medium", undefined, { captureSessions: !noFork }),
+            logging: { type: "file", path: explorerLogPath },
+            prompt: [
+              `Explore this repo (read GLOSSARY.md, docs/adr/, src/, and tests/) to understand the constraints for:`,
+              brief,
+              `Do NOT edit any files yet. Summarize the existing seams and constraints, then output <promise>COMPLETE</promise>.`,
+            ].join("\n"),
+            maxIterations: 1,
+          }),
+        { label: `[P] ${displayLabel} Explorer` },
+      );
+      explorerSummary = extractExplorerSummaryFromLog(parent.stdout);
+    } catch (err) {
+      if (!isSessionCaptureError(err)) throw err;
+      explorerSummary = existsSync(explorerLogPath)
+        ? extractExplorerSummaryFromLog(readFileSync(explorerLogPath, "utf8"))
+        : "(Explorer finished, but Docker session export failed before summary capture.)";
+      console.warn(`  [WARN] Explorer session export failed — preserved ${explorerLogPath}, falling back to fresh variants.`);
+    }
+  }
 
-  // Phase 2: Parallel fork fan-out on 3 DISTINCT prototype branches (each guarded by DriftWatchdog)
+  // Phase 2: Parallel fan-out on 3 DISTINCT prototype branches (fork when available, else fresh captureSessions:false)
+  const variantStatus = new Map<string, { commitSha: string | null; sessionStatus: VariantSessionStatus }>();
   await Promise.allSettled(
     DEFAULT_VARIANTS.map(async (v) => {
       const branch = `prototype/${slug}-${v.label.toLowerCase()}`;
-      console.log(`  --> Forking Variant ${v.label} (${v.name}) onto ${branch}`);
-      if (!parent.fork) {
-        throw new Error("Parent Codex session did not capture a forkable session ID.");
+      const existing = inspectBranchCommit(branch);
+      if (existing.hasCommit) {
+        console.log(`  --> Preserving existing committed branch ${branch} (${existing.commitSha})`);
+        variantStatus.set(v.label, { commitSha: existing.commitSha, sessionStatus: "ok" });
+        return;
       }
+      const prompt = [
+        `Now build Prototype Variant ${v.label} (${v.name}) on branch ${branch}.`,
+        `Problem: ${brief}`,
+        `Constraint: ${v.constraint}`,
+        ...(!parent?.fork && explorerSummary ? [`Explorer Findings:\n${explorerSummary}`] : []),
+        `Rules: Follow GLOSSARY.md and ADRs. Add anonymized replay tests. NEVER delete/weaken existing tests. Run \`python scripts/check.py\`, commit with \`PROTOTYPE(${v.label}): ${slug}\`, and output <promise>COMPLETE</promise>.`,
+      ].join("\n");
       const watchdog = new DriftWatchdog();
+      let runErr: unknown = null;
       try {
-        await parent.fork(
-          [
-            `Now build Prototype Variant ${v.label} (${v.name}) on branch ${branch}.`,
-            `Problem: ${brief}`,
-            `Constraint: ${v.constraint}`,
-            `Rules: Follow GLOSSARY.md and ADRs. Add anonymized replay tests. NEVER delete/weaken existing tests. Run \`python scripts/check.py\`, commit with \`PROTOTYPE(${v.label}): ${slug}\`, and output <promise>COMPLETE</promise>.`,
-          ].join("\n"),
-          {
-            branchStrategy: { type: "branch", branch },
-            signal: watchdog.signal,
-          },
-        );
-      } catch (err) {
-        console.warn(
-          `  [WARN] Variant ${v.label} stopped early:`,
-          err instanceof Error ? err.message : String(err),
-        );
-      } finally {
-        watchdog.dispose();
-      }
+        if (parent?.fork && !noFork) {
+          console.log(`  --> Forking Variant ${v.label} (${v.name}) onto ${branch}`);
+          await parent.fork(prompt, { branchStrategy: { type: "branch", branch }, signal: watchdog.signal });
+        } else {
+          console.log(`  --> Starting fresh Variant ${v.label} (${v.name}) onto ${branch} (session export off)`);
+          await sandcastle.run({
+            sandbox: makeDocker(), name: `[P] ${displayLabel} Variant ${v.label}`,
+            agent: createAgent("medium", undefined, { captureSessions: false }),
+            branchStrategy: { type: "branch", branch }, prompt, signal: watchdog.signal, maxIterations: 4,
+          });
+        }
+      } catch (err) { runErr = err; } finally { watchdog.dispose(); }
+      const after = inspectBranchCommit(branch);
+      const classified = classifyVariantOutcome({ hasCommit: after.hasCommit, commitSha: after.commitSha, error: runErr });
+      variantStatus.set(v.label, { commitSha: classified.commitSha, sessionStatus: classified.sessionStatus });
+      if (runErr) console.warn(`  [WARN] Variant ${v.label} (${classified.sessionStatus}, commit=${classified.commitSha ?? "none"}):`, runErr instanceof Error ? runErr.message : String(runErr));
     }),
   );
 
@@ -286,10 +331,13 @@ async function runPrototype(): Promise<void> {
       const { files: diffFiles, lines: diffLines } = parseGitNumstat(numstat.stdout);
       const { coveragePercent, mutationScore } = parseCheckMetrics(check.stdout);
 
+      const vMeta = variantStatus.get(v.label);
       const card: VariantScorecard = {
         variant: v.label,
         name: v.name,
         branch,
+        commitSha: vMeta?.commitSha ?? null,
+        sessionStatus: vMeta?.sessionStatus ?? "ok",
         checkPassed: check.exitCode === 0,
         diffFiles,
         diffLines,
@@ -324,7 +372,7 @@ async function runPrototype(): Promise<void> {
       sandcastle.run({
         sandbox: makeDocker(),
         name: `[P] ${displayLabel} Judge`,
-        agent: createAgent("high"),
+        agent: createAgent("high", undefined, { captureSessions: false }),
         promptFile: "./.sandcastle/prototype-judge-prompt.md",
         promptArgs: {
           PROBLEM_BRIEF: brief,
@@ -340,8 +388,6 @@ async function runPrototype(): Promise<void> {
     { label: `[P] ${displayLabel} Judge` },
   );
 
-  const logsDir = path.join(".sandcastle", "logs");
-  mkdirSync(logsDir, { recursive: true });
   const dateTag = new Date().toISOString().slice(0, 10);
   const reportPath = path.join(logsDir, `prototype-${slug}-${dateTag}.md`);
   writeFileSync(reportPath, renderPrototypeReport(displayLabel, brief, scorecards, judgeRun.output), "utf8");
