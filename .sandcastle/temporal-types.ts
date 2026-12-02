@@ -61,6 +61,8 @@ export interface FindingRecord {
   readonly summary: string;
   readonly repro?: string;
   readonly seenCount: number;
+  readonly scopeBasis?: "req_cited" | "invariant_cited" | "unspec_edge_case";
+  readonly reqId?: string;
 }
 
 export interface RuntimeSignature {

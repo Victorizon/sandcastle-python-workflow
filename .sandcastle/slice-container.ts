@@ -14,6 +14,7 @@ import { DriftDetectedError, type DriftKind, DriftWatchdog, parseGitNumstat } fr
 import { notifyOperator } from "./notify-operator.js";
 import { commitScratchState } from "./preflight.js";
 import { withTransientRetry } from "./resilience.js";
+import { findScopeExpandingSubtickets, recordScopeDiscovery } from "./scope-guard.js";
 
 const MAX_IMPLEMENT_ITERATIONS = 4;
 const MAX_DEFAULT_AUTO_SPLITS = 1;
@@ -41,6 +42,15 @@ const VerdictSchema = z.object({
   severity: z.enum(["none", "minor", "blocking"]),
   summary: z.string(),
   blockingIssues: z.array(z.string()),
+  scopeFindings: z
+    .array(
+      z.object({
+        summary: z.string(),
+        scopeBasis: z.enum(["req_cited", "invariant_cited", "unspec_edge_case"]),
+        reqId: z.string().optional(),
+      }),
+    )
+    .optional(),
 });
 
 const SplitPlanSchema = z.object({
@@ -52,6 +62,8 @@ const SplitPlanSchema = z.object({
         what_to_build: z.string().min(1),
         acceptance_criteria: z.array(z.string().min(1)).min(1),
         blocked_by_indexes: z.array(z.number().int().min(0)).default([]),
+        scope_expansion: z.boolean().optional(),
+        req_ids: z.array(z.string()).optional(),
       }),
     )
     .min(2)
@@ -189,6 +201,14 @@ export async function handleDriftRemediation(
       { label: `Splitter ${ticket.id}` },
     );
 
+    const expanding = findScopeExpandingSubtickets(splitRun.output.subtickets);
+    for (const title of expanding) {
+      recordScopeDiscovery({
+        ticketId: ticket.id,
+        source: "splitter",
+        summary: `Splitter proposed scope-expanding child slice: ${title}`,
+      });
+    }
     execFileSync(
       ctx.pythonBin,
       ["scripts/local_tracker.py", "split", ticket.id, "--plan-json", "-", "--max-depth", String(maxSplits)],
