@@ -18,22 +18,22 @@ import { classifyStopDeterministically } from "./temporal-strategist.js";
 test("Layer 1: parses REQ/INV/OUT spec contract and locks unspec_edge_case findings as Strategic Scope Decisions", () => {
   const spec = parseSpecContract(
     [
-      "# Parser Spec",
-      "- **REQ-01:** Parse flat key/value fields with 100% parity",
+      "# Feature Spec",
+      "- **REQ-01:** Evaluate allowlisted orders with fail-closed defaults",
       "- **INV-01:** Fail closed on malformed records",
-      "- **OUT-01:** Arbitrary 4+ level recursive nesting is out of scope",
+      "- **OUT-01:** Multi-region cascading fallback chains are out of scope",
     ].join("\n"),
-    "docs/specs/parser.md",
+    "docs/specs/order-triage.md",
   );
   assert.equal(spec.requirements.length, 1);
   assert.equal(spec.invariants.length, 1);
   assert.equal(spec.outOfScope.length, 1);
-  assert.match(formatSpecContractForPrompt(spec), /OUT-01: Arbitrary 4\+ level recursive nesting/u);
+  assert.match(formatSpecContractForPrompt(spec), /OUT-01: Multi-region cascading fallback chains/u);
 
   const findings = [
     {
-      id: "deep-nesting",
-      summary: "Parser does not handle 5-level arbitrary recursive nesting",
+      id: "unspec-fallback",
+      summary: "Handler does not implement multi-region cascading fallback chains",
       seenCount: 1,
       scopeBasis: "unspec_edge_case" as const,
     },
@@ -80,21 +80,21 @@ test("Layer 2: deterministic diff-vs-ticket scope audit flags unrequested produc
 
 test("Layer 3 & Mid-Project Re-Grill: tracks Splitter scope expansions and triggers Workflow Coach nudge at >= 2 discoveries", () => {
   const expanded = findScopeExpandingSubtickets([
-    { title: "Slice A: flat field extraction", scope_expansion: false },
-    { title: "Slice B: recursive deep nesting engine", scope_expansion: true },
+    { title: "Slice A: core rule validation", scope_expansion: false },
+    { title: "Slice B: generalized multi-region fallback engine", scope_expansion: true },
   ]);
-  assert.deepEqual(expanded, ["Slice B: recursive deep nesting engine"]);
+  assert.deepEqual(expanded, ["Slice B: generalized multi-region fallback engine"]);
 
   const tmp = mkdtempSync(path.join(os.tmpdir(), "sandcastle-scope-"));
   try {
-    recordScopeDiscovery({ ticketId: "parser/01", source: "reviewer", summary: "Deep nesting depth > 3", repoRoot: tmp });
-    recordScopeDiscovery({ ticketId: "parser/02", source: "splitter", summary: "Dynamic schema inference", repoRoot: tmp });
+    recordScopeDiscovery({ ticketId: "triage/01", source: "reviewer", summary: "Multi-region cascading fallback", repoRoot: tmp });
+    recordScopeDiscovery({ ticketId: "triage/02", source: "splitter", summary: "Dynamic rule hot-reloading", repoRoot: tmp });
     // Duplicate summary should not double-count
-    recordScopeDiscovery({ ticketId: "parser/02", source: "splitter", summary: "Dynamic schema inference", repoRoot: tmp });
+    recordScopeDiscovery({ ticketId: "triage/02", source: "splitter", summary: "Dynamic rule hot-reloading", repoRoot: tmp });
 
     const counts = countOpenScopeDiscoveries(tmp);
     assert.equal(counts.count, 2);
-    assert.deepEqual(counts.files, [".scratch/parser/scope-discoveries.md"]);
+    assert.deepEqual(counts.files, [".scratch/triage/scope-discoveries.md"]);
 
     const nudges = buildCoachNudges({
       currentBranch: "feat/parser",
