@@ -55,7 +55,7 @@ Perform a fresh-context two-axis adversarial code review of branch `{{BRANCH}}` 
 # REVIEW AXES
 
 1. **Standards axis:** Check every hunk against `CODING_STANDARDS.md` (fail-closed invariants, PII/secret redaction, external adapter boundary, public-seam testing, no deleted/weakened tests, and Fowler smells).
-2. **Spec & Scope axis:** Check every acceptance criterion in `<ticket>` and `<spec-contract>` for missing behavior, wrong behavior, or **unrequested scope creep / over-engineering**. If you spot a deeper edge case that is NOT in `REQ-*` or `INV-*` (e.g., deeper nesting or extra generalization), tag it as `"scopeBasis": "unspec_edge_case"` in `scopeFindings` so the human operator can decide whether to add it to `REQ-*` or bound it in `OUT-*`.
+2. **Spec & Scope axis:** Check every acceptance criterion in `<ticket>` and `<spec-contract>` for missing behavior, wrong behavior, or **unrequested scope creep / over-engineering**. If you spot a deeper edge case that is NOT in `REQ-*` or `INV-*` (e.g., extra generalization or unrequested edge-case depth), tag it as `"scopeBasis": "unspec_edge_case"` in `scopeFindings` so the human operator can decide whether to add it to `REQ-*` or bound it in `OUT-*`.
 
 # CALIBRATION RUBRIC (BLOCKING vs. MINOR)
 
