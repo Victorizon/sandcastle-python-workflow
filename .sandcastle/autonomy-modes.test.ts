@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createAgent, createDockerSandbox, resolveAgentKind } from "./agent-factory.js";
+import { DeliveryReportSchema, renderDeliveryReportMarkdown } from "./goal-closeout.js";
 import {
   buildJiraMarkup,
   renderPmHtmlReport,
@@ -171,4 +172,32 @@ test("agent-factory defaults to codex, honors SANDCASTLE_AGENT env var, and swit
     if (prev === undefined) delete process.env["SANDCASTLE_AGENT"];
     else process.env["SANDCASTLE_AGENT"] = prev;
   }
+});
+
+test("goal-closeout renders plain-English PM delivery report with key decisions and accounting", () => {
+  const parsed = DeliveryReportSchema.parse({
+    title: "Parser Parity Refactor",
+    executiveSummary: "Replaced legacy regex parsing with deterministic field extraction at 100% parity.",
+    whatWasBuilt: ["Extracted normalized record parser", "Added 200+ replay fixtures"],
+    keyDecisions: [
+      {
+        decision: "Fail closed on ambiguous date formats",
+        rationale: "Prevents silent mis-parsing of malformed vendor records.",
+        tradeOff: "Routes ambiguous rows to manual review instead of guessing.",
+      },
+    ],
+    verificationProof: ["All 6 Python gates passed", "Independent Reviewer approved all slices"],
+    knownLimitationsAndNextSteps: ["Resolve 2 minor accuracy edge cases on legacy multi-line notes"],
+  });
+  const md = renderDeliveryReportMarkdown({
+    goalId: "parser-refactor",
+    baseRef: "abc1234",
+    report: parsed,
+    commentsAdded: true,
+    accountingText: "Active wall time: 19.4 h",
+  });
+  assert.match(md, /# Delivery Report: Parser Parity Refactor/u);
+  assert.match(md, /Fail closed on ambiguous date formats/u);
+  assert.match(md, /Decision Comments Pass:\*\* Applied & verified/u);
+  assert.match(md, /Active wall time: 19\.4 h/u);
 });
