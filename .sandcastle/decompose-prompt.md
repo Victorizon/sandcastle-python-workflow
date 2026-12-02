@@ -26,6 +26,7 @@ Do NOT edit any files or run commands. Read the ticket below and emit ONLY the `
 2. Use `blocked_by_indexes` (0-based indices into `subtickets`, strictly earlier indices only) when sub-ticket B genuinely depends on sub-ticket A.
 3. Keep each sub-ticket focused on <= 3 files and <= 200 lines of diff.
 4. Preserve all fail-closed invariants from the original ticket and ADRs.
+5. **Scope anchor:** Map every child sub-ticket to an existing acceptance criterion or `REQ-*` from the original ticket/spec (`"req_ids": ["REQ-01"]`). If a child introduces newly uncovered depth outside the original spec, explicitly mark `"scope_expansion": true` so the human operator can confirm it before investing more work.
 
 # OUTPUT
 

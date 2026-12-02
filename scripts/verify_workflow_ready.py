@@ -258,6 +258,8 @@ def check_layer_5(skip_runtime: bool) -> tuple[bool, str]:
             ".sandcastle/prototype.ts",
             ".sandcastle/prototype-handoff.ts",
             ".sandcastle/prototype-handoff.test.ts",
+            ".sandcastle/scope-guard.ts",
+            ".sandcastle/scope-guard.test.ts",
             ".sandcastle/prototype-variant-prompt.md",
             ".sandcastle/prototype-judge-prompt.md",
             ".sandcastle/autonomy-modes.test.ts",

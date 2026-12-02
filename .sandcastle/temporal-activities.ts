@@ -15,6 +15,7 @@ import { notifyOperator as dispatchOperatorNotification } from "./notify-operato
 import { formatPowEvidenceForReviewer, runSliceProofOfWork } from "./pow-verifier.js";
 import { assessStrategicRisk, assessTicketSizeRisk, commitScratchState } from "./preflight.js";
 import { resolvePythonBin } from "./resilience.js";
+import { buildReviewScopeContext, recordScopeDiscovery } from "./scope-guard.js";
 import {
   type PlannedTicket,
   type SliceRuntimeContext,
@@ -278,37 +279,37 @@ export function createSandcastleActivities(): SandcastleActivities {
       const fullEvidence = softDiffWarning
         ? `${powEvidence}\n\n[WATCHDOG SOFT-ZONE NOTE] ${softDiffWarning}`
         : powEvidence;
+      let ticketMd = "";
+      let lineBudget = DEFAULT_DRIFT_CONFIG.maxDiffLines;
+      try {
+        ticketMd = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticket.id], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+        lineBudget = extractTicketLineBudget(ticketMd, DEFAULT_DRIFT_CONFIG.maxDiffLines);
+      } catch { /* fallback to default drift budget */ }
+      const preNumstat = await reviewSandbox.exec("git diff --numstat main..HEAD");
+      const scopeCtx = buildReviewScopeContext({
+        ticketId: ticket.id, ticketMarkdown: ticketMd, numstatStdout: preNumstat.stdout,
+        measuredRawLines: parseGitNumstat(preNumstat.stdout).lines, lineBudget,
+      });
       const review = await reviewSandbox.run({
         name: `Reviewer ${ticket.id} (round ${round})`,
         agent: createAgent("high"),
         promptFile: "./.sandcastle/review-prompt.md",
         promptArgs: {
-          TICKET_ID: ticket.id,
-          TICKET_TITLE: ticket.title,
-          BRANCH: ticket.branch,
-          POW_EVIDENCE: fullEvidence,
+          TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch,
+          POW_EVIDENCE: fullEvidence, SPEC_CONTRACT: scopeCtx.specContractPrompt, SCOPE_AUDIT: scopeCtx.scopeAuditPrompt,
         },
         maxIterations: 1,
       });
-      const postCheck = await reviewSandbox.exec(
-        "python scripts/check.py && python scripts/adversarial_scan.py --base main",
-      );
+      const postCheck = await reviewSandbox.exec("python scripts/check.py && python scripts/adversarial_scan.py --base main");
       const numstatRes = await reviewSandbox.exec("git diff --numstat main..HEAD");
       const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(numstatRes.stdout);
-      let lineBudget = DEFAULT_DRIFT_CONFIG.maxDiffLines;
-      try {
-        const md = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticket.id], {
-          encoding: "utf8",
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        lineBudget = extractTicketLineBudget(md, DEFAULT_DRIFT_CONFIG.maxDiffLines);
-      } catch { /* fallback to default drift budget */ }
       const verdict = parseVerdict(review.stdout);
-      const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => ({
-        id: normalizeFindingId(issue),
-        summary: issue,
-        seenCount: 1,
-      }));
+      const scopeBySummary = new Map((verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]));
+      const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => {
+        const sf = scopeBySummary.get(issue.trim().toLowerCase());
+        if (sf?.scopeBasis === "unspec_edge_case") recordScopeDiscovery({ ticketId: ticket.id, source: "reviewer", summary: issue });
+        return { id: normalizeFindingId(issue), summary: issue, seenCount: 1, ...(sf ? { scopeBasis: sf.scopeBasis, reqId: sf.reqId } : {}) };
+      });
       const diffSizeOnly = isDiffSizeOnlyVerdict({
         findings,
         postCheckPassed: postCheck.exitCode === 0,

@@ -15,6 +15,7 @@ import { Output } from "@ai-hero/sandcastle";
 import { z } from "zod";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { writePmHtmlReport } from "./pm-report.js";
+import { detectScopeCreepFindings } from "./scope-guard.js";
 import type {
   FindingRecord,
   StrategistProposal,
@@ -106,6 +107,13 @@ export function classifyStopDeterministically(params: {
   const signalMatch = STRATEGIC_SIGNAL_RE.exec(combinedText);
   if (signalMatch) {
     lockReasons.push(`Strategic contract/runtime signal detected ("${signalMatch[0]}").`);
+  }
+
+  const scopeCheck = detectScopeCreepFindings(openFindings);
+  if (scopeCheck.detected) {
+    lockReasons.push(
+      `Scope creep / uncovered depth detected (${scopeCheck.summary}) — pause for human Scope Decision (Keep Tight in OUT-*, Promote to REQ-*, or Defer).`,
+    );
   }
 
   return { forcedStrategic: lockReasons.length > 0, lockReasons };

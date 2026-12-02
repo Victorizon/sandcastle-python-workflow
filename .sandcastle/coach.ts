@@ -15,6 +15,7 @@ import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { countLocalTicketsByStatus, normalizeRepoCwd, resolvePythonBin } from "./resilience.js";
+import { countOpenScopeDiscoveries } from "./scope-guard.js";
 
 export type NudgePriority = "urgent" | "recommended" | "tip";
 
@@ -86,6 +87,8 @@ export interface WorkspaceCoachSignals {
   readonly attentionFileExists?: boolean;
   readonly connectedReminders?: readonly string[];
   readonly pendingAdrDrafts?: number;
+  readonly openScopeDiscoveries?: number;
+  readonly scopeDiscoveryFiles?: readonly string[];
 }
 
 function safeGit(args: readonly string[], cwd = process.cwd()): string {
@@ -152,6 +155,7 @@ export function collectWorkspaceSignals(cwd = process.cwd()): WorkspaceCoachSign
     ? readdirSync(adrDraftsDir).filter((f) => f.endsWith(".md")).length
     : 0;
 
+  const scopeDiscoveries = countOpenScopeDiscoveries(cwd);
   return {
     currentBranch,
     modifiedFiles,
@@ -164,6 +168,8 @@ export function collectWorkspaceSignals(cwd = process.cwd()): WorkspaceCoachSign
     attentionFileExists: existsSync(path.join(logsDir, "ATTENTION_NEEDED.md")),
     connectedReminders: detectConnectedReminders(modifiedFiles, pythonBin, cwd),
     pendingAdrDrafts,
+    openScopeDiscoveries: scopeDiscoveries.count,
+    scopeDiscoveryFiles: scopeDiscoveries.files,
   };
 }
 
@@ -198,6 +204,15 @@ export function buildCoachNudges(signals: WorkspaceCoachSignals): CoachNudge[] {
       title: "Review latest PM HTML report (1-click Jira Copy ready)",
       detail: `Generated ${signals.latestReportAgeHours}h ago — open in any browser to inspect outcomes & Decision Briefs.`,
       filePath: signals.latestReportPath,
+    });
+  }
+
+  if ((signals.openScopeDiscoveries ?? 0) >= 2) {
+    nudges.push({
+      priority: "recommended",
+      title: `${signals.openScopeDiscoveries} new scope discoveries surfaced — consider a 5-min mid-project $grill-me`,
+      detail: `Review uncovered depth in ${(signals.scopeDiscoveryFiles ?? []).join(", ") || ".scratch/*/scope-discoveries.md"} and either promote to REQ-* or bound in OUT-*.`,
+      filePath: signals.scopeDiscoveryFiles?.[0],
     });
   }
 
