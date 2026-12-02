@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { resolveAgentKind } from "./agent-factory.js";
+import { runGoalCloseout } from "./goal-closeout.js";
 import { writePmHtmlReport } from "./pm-report.js";
 import { REPO_MUTATION_LOCK, acquireRunLock, assertCleanGitWorktree } from "./preflight.js";
 import { normalizeRepoCwd, resolvePythonBin } from "./resilience.js";
@@ -29,7 +30,7 @@ function readFlag(args: readonly string[], name: string): string | undefined {
   return idx >= 0 ? args[idx + 1] : undefined;
 }
 
-function runPreflightChecks(pythonBin: string): void {
+function runPreflightChecks(pythonBin: string, imageName: string): void {
   if (!process.env["HOME"]) {
     throw new Error(
       "HOME is unset. Run inside WSL2 (recommended) or set HOME=$env:USERPROFILE so Sandcastle SessionStore works.",
@@ -51,6 +52,14 @@ function runPreflightChecks(pythonBin: string): void {
     execFileSync("docker", ["info"], { stdio: "ignore" });
   } catch {
     throw new Error("Docker daemon is not reachable. Start Docker Desktop with WSL2 integration.");
+  }
+  const cliBin = agentKind === "claude" ? "claude" : "codex";
+  try {
+    execFileSync("docker", ["run", "--rm", "--entrypoint", "", imageName, cliBin, "--version"], { stdio: "pipe" });
+  } catch (err) {
+    throw new Error(
+      `Agent CLI preflight failed inside ${imageName} (\`${cliBin} --version\`): ${err instanceof Error ? err.message : String(err)}`,
+    );
   }
   assertCleanGitWorktree();
   try {
@@ -153,7 +162,9 @@ async function main(): Promise<void> {
   }
 
   const pythonBin = resolvePythonBin();
-  runPreflightChecks(pythonBin);
+  const imageName =
+    readFlag(args, "--image") ?? process.env["SANDCASTLE_IMAGE"] ?? "sandcastle:python-codex";
+  runPreflightChecks(pythonBin, imageName);
   const releaseLock = acquireRunLock(REPO_MUTATION_LOCK, "temporal");
 
   const address = process.env["TEMPORAL_ADDRESS"] ?? "localhost:7233";
@@ -161,8 +172,7 @@ async function main(): Promise<void> {
   const goalId = readFlag(args, "--goal") ?? `goal-${new Date().toISOString().slice(0, 10)}`;
   const maxConcurrency = Number(readFlag(args, "--concurrency") ?? "2") || 2;
   const maxWaves = Number(readFlag(args, "--max-waves") ?? "20") || 20;
-  const imageName =
-    readFlag(args, "--image") ?? process.env["SANDCASTLE_IMAGE"] ?? "sandcastle:python-codex";
+  const goalStartSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 
   const serverProc = await ensureLocalTemporalServer(address);
   const nativeConnection = await NativeConnection.connect({ address });
@@ -211,7 +221,19 @@ async function main(): Promise<void> {
     console.log(`\nGoal [${finalState.goalId}] finished: ${finalState.outcome}`);
     console.log(`Summary: ${finalState.summary}`);
     console.log(`PM HTML Report: ${reportPath}`);
-    if (finalState.outcome !== "goal_complete") {
+    if (finalState.outcome === "goal_complete" && !args.includes("--skip-closeout")) {
+      await runGoalCloseout({
+        goalId: finalState.goalId,
+        baseRef: goalStartSha,
+        imageName,
+        pythonBin,
+        skipComments: args.includes("--skip-comments"),
+      });
+    } else if (finalState.outcome === "resumable_pause") {
+      console.log(
+        `Wave cap reached with eligible work remaining. Continue with:\n  npm --prefix .sandcastle run start -- --goal ${finalState.goalId} --max-waves ${maxWaves + 10}`,
+      );
+    } else if (finalState.outcome !== "goal_complete") {
       console.log(`Inspect state: npm --prefix .sandcastle run temporal:cli -- status ${finalState.goalId}`);
     }
   } finally {

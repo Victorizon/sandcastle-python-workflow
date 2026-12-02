@@ -5,6 +5,8 @@ import path from "node:path";
 import test from "node:test";
 import {
   RunTracer,
+  computeProjectAccounting,
+  formatAccountingReport,
   formatDiagnoseReport,
   loadTraceSpans,
   resolveLatestTraceFile,
@@ -50,4 +52,24 @@ test("RunTracer writes JSONL phase spans, updates latest-trace pointer, and summ
   } finally {
     rmSync(logsDir, { recursive: true, force: true });
   }
+});
+
+test("PR #71: computeProjectAccounting computes active vs summed time and isolates malformed/negative intervals", () => {
+  const spans = [
+    // Two overlapping 60s spans (summed = 120s, non-overlapping active = 90s)
+    { runId: "r1", timestamp: "2026-12-01T10:01:00.000Z", cycle: 1, phase: "implement" as const, outcome: "pass" as const, durationMs: 60_000 },
+    { runId: "r1", timestamp: "2026-12-01T10:01:30.000Z", cycle: 1, phase: "review" as const, outcome: "fail" as const, durationMs: 60_000 },
+    // Reversed / malformed negative duration (-263ms) -> isolated, NOT crashing or corrupting sums
+    { runId: "r1", timestamp: "2026-12-01T10:02:00.000Z", cycle: 1, phase: "merge" as const, outcome: "pass" as const, durationMs: -263 },
+  ];
+  const acc = computeProjectAccounting(spans);
+  assert.equal(acc.summedMs, 120_000);
+  assert.equal(acc.activeMs, 90_000);
+  assert.equal(acc.malformedIntervals, 1);
+  assert.equal(acc.mergedCycles, 1);
+  assert.equal(acc.stopCounts["review:fail"], 1);
+
+  const text = formatAccountingReport("trace.jsonl", spans);
+  assert.match(text, /Malformed intervals: 1/u);
+  assert.match(text, /Active wall time:\s+1\.5 min/u);
 });

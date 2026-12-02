@@ -200,6 +200,96 @@ export function formatDiagnoseReport(traceFile: string, spans: readonly PhaseSpa
   return lines.join("\n");
 }
 
+export interface ProjectAccounting {
+  readonly totalSpans: number;
+  readonly summedMs: number;
+  readonly activeMs: number;
+  readonly malformedIntervals: number;
+  readonly mergedCycles: number;
+  readonly stopCounts: Readonly<Record<string, number>>;
+  readonly byPhaseMs: Readonly<Record<string, number>>;
+}
+
+/**
+ * Reconciles phase spans into project-level accounting (summed vs non-overlapping active time,
+ * stop categories, and merged cycles), isolating negative/reversed intervals instead of crashing.
+ */
+export function computeProjectAccounting(spans: readonly PhaseSpan[]): ProjectAccounting {
+  let summedMs = 0;
+  let malformedIntervals = 0;
+  let mergedCycles = 0;
+  const stopCounts: Record<string, number> = {};
+  const byPhaseMs: Record<string, number> = {};
+  const intervals: Array<[number, number]> = [];
+
+  for (const s of spans) {
+    if (!Number.isFinite(s.durationMs) || s.durationMs < 0) {
+      malformedIntervals += 1;
+    } else {
+      summedMs += s.durationMs;
+      byPhaseMs[s.phase] = (byPhaseMs[s.phase] ?? 0) + s.durationMs;
+      const endMs = Date.parse(s.timestamp);
+      if (Number.isFinite(endMs)) {
+        intervals.push([Math.max(0, endMs - s.durationMs), endMs]);
+      }
+    }
+    if (s.phase === "merge" && s.outcome === "pass") mergedCycles += 1;
+    if (s.outcome !== "pass") {
+      const key = `${s.phase}:${s.outcome}`;
+      stopCounts[key] = (stopCounts[key] ?? 0) + 1;
+    }
+  }
+
+  let activeMs = summedMs;
+  if (intervals.length > 0) {
+    intervals.sort((a, b) => a[0] - b[0]);
+    let mergedActive = 0;
+    let [curStart, curEnd] = intervals[0]!;
+    for (let i = 1; i < intervals.length; i++) {
+      const [start, end] = intervals[i]!;
+      if (start <= curEnd) {
+        curEnd = Math.max(curEnd, end);
+      } else {
+        mergedActive += curEnd - curStart;
+        curStart = start;
+        curEnd = end;
+      }
+    }
+    mergedActive += curEnd - curStart;
+    activeMs = Math.round(mergedActive);
+  }
+
+  return {
+    totalSpans: spans.length,
+    summedMs: Math.round(summedMs),
+    activeMs,
+    malformedIntervals,
+    mergedCycles,
+    stopCounts,
+    byPhaseMs,
+  };
+}
+
+export function formatAccountingReport(traceFile: string, spans: readonly PhaseSpan[]): string {
+  const acc = computeProjectAccounting(spans);
+  const fmtMin = (ms: number): string => `${(ms / 60_000).toFixed(1)} min`;
+  const lines = [
+    "",
+    "=== Sandcastle Project-Level Accounting ===",
+    `Trace:               ${traceFile}`,
+    `Summed phase time:   ${fmtMin(acc.summedMs)} (${acc.totalSpans} spans)`,
+    `Active wall time:    ${fmtMin(acc.activeMs)} (concurrent work counted once)`,
+    `Confirmed merges:    ${acc.mergedCycles}`,
+    `Malformed intervals: ${acc.malformedIntervals}${acc.malformedIntervals > 0 ? " (isolated & excluded from sums)" : ""}`,
+  ];
+  const stopEntries = Object.entries(acc.stopCounts);
+  if (stopEntries.length > 0) {
+    lines.push("Stops & non-pass events:");
+    for (const [k, v] of stopEntries) lines.push(`  - ${k}: ${v}`);
+  }
+  return lines.join("\n");
+}
+
 function main(): void {
   normalizeRepoCwd();
   const argv = process.argv.slice(2);
@@ -212,11 +302,11 @@ function main(): void {
   const logsDir = path.join(repoRoot, ".sandcastle", "logs");
   const target = explicitFile ?? resolveLatestTraceFile(logsDir);
   if (!target) {
-    console.log("No diagnostic trace found yet. Run `npm --prefix .sandcastle run factory` first.");
+    console.log("No diagnostic trace found yet. Run `npm --prefix .sandcastle run start -- --goal <slug>` first.");
     return;
   }
   const spans = loadTraceSpans(target);
-  console.log(formatDiagnoseReport(target, spans));
+  console.log(argv.includes("--accounting") ? formatAccountingReport(target, spans) : formatDiagnoseReport(target, spans));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

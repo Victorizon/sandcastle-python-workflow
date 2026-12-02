@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "start": "tsx temporal-run.ts",
+    "closeout": "tsx goal-closeout.ts",
     "prototype": "tsx prototype.ts",
     "coach": "tsx coach.ts",
     "diagnose": "tsx diagnostics.ts",
