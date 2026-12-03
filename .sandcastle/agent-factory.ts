@@ -24,7 +24,9 @@ export function createAgent(
   kind: AgentKind = resolveAgentKind(),
   opts?: { readonly captureSessions?: boolean },
 ) {
-  const captureSessions = opts?.captureSessions ?? process.env["SANDCASTLE_CAPTURE_SESSIONS"] !== "0";
+  // Default false: avoids redundant `docker cp` session exports & WSL2 SessionCaptureError
+  // on non-forking agents; Prototype Explorer explicitly opts in when forking.
+  const captureSessions = opts?.captureSessions ?? process.env["SANDCASTLE_CAPTURE_SESSIONS"] === "1";
   if (kind === "claude") {
     const claudeModel = process.env["CLAUDE_MODEL"] ?? "sonnet";
     return sandcastle.claudeCode(claudeModel, {

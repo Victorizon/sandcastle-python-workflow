@@ -235,7 +235,9 @@ export function createSandcastleActivities(): SandcastleActivities {
           failureDetails: guardRes.stdout.slice(-2000),
         };
       }
-      const checkRes = await verifySandbox.exec("python scripts/check.py");
+      const checkRes = await verifySandbox.exec(
+        "python scripts/check.py && python scripts/adversarial_scan.py --base main",
+      );
       return {
         passed: checkRes.exitCode === 0,
         tamperBlocked: false,
@@ -288,9 +290,10 @@ export function createSandcastleActivities(): SandcastleActivities {
         lineBudget = extractTicketLineBudget(ticketMd, DEFAULT_DRIFT_CONFIG.maxDiffLines);
       } catch { /* fallback to default drift budget */ }
       const preNumstat = await reviewSandbox.exec("git diff --numstat main..HEAD");
+      const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(preNumstat.stdout);
       const scopeCtx = buildReviewScopeContext({
         ticketId: ticket.id, ticketMarkdown: ticketMd, numstatStdout: preNumstat.stdout,
-        measuredRawLines: parseGitNumstat(preNumstat.stdout).lines, lineBudget,
+        measuredRawLines: rawLines, lineBudget,
       });
       const review = await reviewSandbox.run({
         name: `Reviewer ${ticket.id} (round ${round})`,
@@ -302,9 +305,7 @@ export function createSandcastleActivities(): SandcastleActivities {
         },
         maxIterations: 1,
       });
-      const postCheck = await reviewSandbox.exec("python scripts/check.py && python scripts/adversarial_scan.py --base main");
-      const numstatRes = await reviewSandbox.exec("git diff --numstat main..HEAD");
-      const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(numstatRes.stdout);
+      // Reviewer is strictly read-only; check.py + adversarial_scan already passed in runVerifyPhase.
       const verdict = parseVerdict(review.stdout);
       const scopeBySummary = new Map((verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]));
       const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => {
@@ -314,7 +315,7 @@ export function createSandcastleActivities(): SandcastleActivities {
       });
       const diffSizeOnly = isDiffSizeOnlyVerdict({
         findings,
-        postCheckPassed: postCheck.exitCode === 0,
+        postCheckPassed: true,
         measuredRawLines: rawLines,
         measuredWeightedLines: weightedLines,
         lineBudget,
@@ -325,7 +326,7 @@ export function createSandcastleActivities(): SandcastleActivities {
         : baseSummary;
       return {
         approved: Boolean(verdict?.approved),
-        postCheckPassed: postCheck.exitCode === 0,
+        postCheckPassed: true,
         summary,
         findings,
         diffSizeOnly,
