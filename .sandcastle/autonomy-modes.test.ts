@@ -164,8 +164,10 @@ test("agent-factory defaults to codex, honors SANDCASTLE_AGENT env var, and swit
 
     process.env["SANDCASTLE_AGENT"] = "claude";
     assert.equal(resolveAgentKind(undefined), "claude");
-    assert.ok(createAgent("medium", "claude"));
-    assert.ok(createAgent("high", "codex"));
+    const defaultClaude = createAgent("medium", "claude");
+    assert.equal(defaultClaude.captureSessions, false);
+    assert.equal(createAgent("high", "codex", { captureSessions: true }).captureSessions, true);
+    assert.equal(createAgent("high", "codex").captureSessions, false);
     assert.ok(createDockerSandbox("sandcastle:python-codex", "claude"));
     assert.ok(createDockerSandbox("sandcastle:python-codex", "codex"));
   } finally {
