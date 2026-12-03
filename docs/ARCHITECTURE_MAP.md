@@ -208,6 +208,7 @@ flowchart LR
   n_sandcastle_temporal_cli_ts --> n_sandcastle_temporal_types_ts
   n_sandcastle_temporal_cli_ts --> n_sandcastle_temporal_workflows_ts
   n_sandcastle_temporal_run_ts --> n_sandcastle_agent_factory_ts
+  n_sandcastle_temporal_run_ts --> n_sandcastle_diagnostics_ts
   n_sandcastle_temporal_run_ts --> n_sandcastle_goal_closeout_ts
   n_sandcastle_temporal_run_ts --> n_sandcastle_pm_report_ts
   n_sandcastle_temporal_run_ts --> n_sandcastle_preflight_ts
@@ -216,6 +217,7 @@ flowchart LR
   n_sandcastle_temporal_run_ts --> n_sandcastle_temporal_types_ts
   n_sandcastle_temporal_run_ts --> n_sandcastle_temporal_workflows_ts
   n_sandcastle_temporal_run_ts --> n_scripts_local_tracker_py
+  n_sandcastle_temporal_run_ts -.-> n_state_sandcastle_logs
   n_sandcastle_temporal_strategist_ts --> n_sandcastle_agent_factory_ts
   n_sandcastle_temporal_strategist_ts --> n_sandcastle_pm_report_ts
   n_sandcastle_temporal_strategist_ts --> n_sandcastle_scope_guard_ts
@@ -307,5 +309,5 @@ flowchart LR
 | `.sandcastle/preflight.ts` | 6 | `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/prototype.ts`, `.sandcastle/slice-container.ts`, `.sandcastle/temporal-activities.ts` (+1 more) |
 | `.sandcastle/temporal-types.ts` | 6 | `.sandcastle/temporal-activities.ts`, `.sandcastle/temporal-cli.ts`, `.sandcastle/temporal-run.ts`, `.sandcastle/temporal-strategist.ts`, `.sandcastle/temporal-worker.ts` (+1 more) |
 | `scripts/anti_bloat_guard.py` | 6 | `.github/workflows/ci.yml`, `.sandcastle/coach.ts`, `scripts/setup.py`, `scripts/test_guard.py`, `scripts/upstream_report.py` (+1 more) |
-| `.sandcastle/diagnostics.ts` | 4 | `.sandcastle/goal-closeout.ts`, `.sandcastle/pow-verifier.ts`, `.sandcastle/slice-container.ts`, `.sandcastle/temporal-activities.ts` |
+| `.sandcastle/diagnostics.ts` | 5 | `.sandcastle/goal-closeout.ts`, `.sandcastle/pow-verifier.ts`, `.sandcastle/slice-container.ts`, `.sandcastle/temporal-activities.ts`, `.sandcastle/temporal-run.ts` |
 | `.sandcastle/pm-report.ts` | 4 | `.sandcastle/goal-closeout.ts`, `.sandcastle/prototype.ts`, `.sandcastle/temporal-run.ts`, `.sandcastle/temporal-strategist.ts` |

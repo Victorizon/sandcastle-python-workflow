@@ -84,7 +84,10 @@ async function main(): Promise<void> {
       const maxConcurrency = Number(readFlag(rest, "--concurrency") ?? "2") || 2;
       const maxWaves = Number(readFlag(rest, "--max-waves") ?? "20") || 20;
       const imageName =
-        readFlag(rest, "--image") ?? process.env["SANDCASTLE_DOCKER_IMAGE"] ?? "sandcastle:python-codex";
+        readFlag(rest, "--image") ??
+        process.env["SANDCASTLE_IMAGE"] ??
+        process.env["SANDCASTLE_DOCKER_IMAGE"] ??
+        "sandcastle:python-codex";
 
       const handle = await client.workflow.start(goalWorkflow, {
         taskQueue: TEMPORAL_TASK_QUEUE,

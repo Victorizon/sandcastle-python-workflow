@@ -65,13 +65,20 @@ export class RunTracer {
   readonly traceFile: string;
   readonly verbose: boolean;
 
-  constructor(logsDir = path.join(".sandcastle", "logs"), verbose?: boolean) {
-    const stamp = new Date().toISOString().replaceAll(/[:.]/gu, "-");
-    this.runId = `trace-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
+  constructor(logsDir = path.join(".sandcastle", "logs"), verbose?: boolean, existingTraceFile?: string) {
     this.logsDir = logsDir;
     this.verbose = verbose ?? process.env["SANDCASTLE_VERBOSE"] === "1";
     const runsDir = path.join(logsDir, "runs");
     mkdirSync(runsDir, { recursive: true });
+    const sharedFile = existingTraceFile ?? process.env["SANDCASTLE_TRACE_FILE"];
+    if (sharedFile && sharedFile.trim()) {
+      this.traceFile = sharedFile.trim();
+      this.runId = path.basename(this.traceFile, path.extname(this.traceFile));
+      mkdirSync(path.dirname(this.traceFile), { recursive: true });
+      return;
+    }
+    const stamp = new Date().toISOString().replaceAll(/[:.]/gu, "-");
+    this.runId = `trace-${stamp}-${Math.random().toString(36).slice(2, 6)}`;
     this.traceFile = path.join(runsDir, `${this.runId}.jsonl`);
     writeFileSync(path.join(runsDir, "latest-trace.txt"), `${this.traceFile}\n`, "utf8");
   }

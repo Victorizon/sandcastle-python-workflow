@@ -345,6 +345,7 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
   });
   setHandler(getGoalStateQuery, () => state);
 
+  const terminalIgnoredIds = new Set<string>();
   while (wave < maxWaves) {
     if (paused) {
       state = { ...state, outcome: "resumable_pause", summary: "Paused by operator signal." };
@@ -355,18 +356,14 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
     const graph = await activities.loadTrackerGraph();
     const byId = new Map<string, TrackerTicketSnapshot>(graph.tickets.map((t) => [t.id, t]));
     const remainingActive = graph.tickets.filter(
-      (t) => !["resolved", "wontfix", "split"].includes(t.status),
+      (t) => !["resolved", "wontfix", "split"].includes(t.status) && !terminalIgnoredIds.has(t.id),
     );
     if (remainingActive.length === 0) {
       const finalGate = await activities.runFinalGoalGate();
       state = {
-        ...state,
-        outcome: finalGate.passed ? "goal_complete" : "operator_stop",
-        totalTickets: graph.tickets.length,
-        resolvedIds: graph.resolvedIds,
-        activeSliceIds: [],
-        blockedIds: [],
-        awaitingHumanIds: [],
+        ...state, outcome: finalGate.passed ? "goal_complete" : "operator_stop",
+        totalTickets: graph.tickets.length, resolvedIds: graph.resolvedIds,
+        activeSliceIds: [], blockedIds: [], awaitingHumanIds: [],
         summary: finalGate.passed
           ? `Goal complete: all ${graph.resolvedIds.length} deliverable(s) verified and merged.`
           : `All tickets resolved, but final goal gate failed: ${finalGate.summary}`,
@@ -374,13 +371,13 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
       await activities.notifyOperator({
         level: finalGate.passed ? "complete" : "blocked",
         title: finalGate.passed ? `Goal ${input.goalId} complete` : `Goal ${input.goalId} final gate failed`,
-        summary: state.summary,
-        workflowId: input.goalId,
+        summary: state.summary, workflowId: input.goalId,
       });
       return state;
     }
 
-    if (graph.readyIds.length === 0) {
+    const eligibleReadyIds = graph.readyIds.filter((id) => !terminalIgnoredIds.has(id));
+    if (eligibleReadyIds.length === 0) {
       const outcome = graph.needsHumanIds.length > 0 ? "awaiting_human" : "blocked_by_dependency";
       state = {
         ...state, outcome, totalTickets: graph.tickets.length, resolvedIds: graph.resolvedIds,
@@ -397,7 +394,7 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
     }
 
     wave += 1;
-    const batch = graph.readyIds.slice(0, maxConcurrency)
+    const batch = eligibleReadyIds.slice(0, maxConcurrency)
       .map((id) => byId.get(id)).filter((t): t is TrackerTicketSnapshot => t !== undefined);
     waveBatchIds = batch.map((t) => t.id);
     trackerNeedsHumanIds = [...graph.needsHumanIds];
@@ -421,6 +418,9 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
     );
     waveBatchIds = [];
     pausedChildren.clear();
+    for (const r of results) {
+      if (r.outcome === "skipped" || r.outcome === "aborted") terminalIgnoredIds.add(r.ticketId);
+    }
 
     const readyToMerge = results.filter((r) => r.outcome === "ready_to_merge")
       .map((r) => byId.get(r.ticketId)).filter((t): t is TrackerTicketSnapshot => t !== undefined);

@@ -98,10 +98,13 @@ function tryExec(cmd: string, args: readonly string[]): string {
   }
 }
 
-function resolveDefaultBaseRef(): string {
+export function resolveDefaultBaseRef(): string {
+  const head = tryExec("git", ["rev-parse", "HEAD"]);
   const mergeBase = tryExec("git", ["merge-base", "HEAD", "main"]);
-  if (mergeBase) return mergeBase.slice(0, 12);
-  const prev = tryExec("git", ["rev-parse", "--short", "HEAD~5"]);
+  if (mergeBase && mergeBase !== head) return mergeBase.slice(0, 12);
+  const prev =
+    tryExec("git", ["rev-parse", "--short", "HEAD~5"]) ||
+    tryExec("git", ["rev-parse", "--short", "HEAD~1"]);
   return prev || "HEAD~1";
 }
 

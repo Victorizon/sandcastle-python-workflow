@@ -17,6 +17,7 @@ import { fileURLToPath } from "node:url";
 import { Client, Connection, WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
 import { NativeConnection, Worker } from "@temporalio/worker";
 import { resolveAgentKind } from "./agent-factory.js";
+import { RunTracer } from "./diagnostics.js";
 import { runGoalCloseout } from "./goal-closeout.js";
 import { writePmHtmlReport } from "./pm-report.js";
 import { REPO_MUTATION_LOCK, acquireRunLock, assertCleanGitWorktree } from "./preflight.js";
@@ -173,6 +174,11 @@ async function main(): Promise<void> {
   const maxConcurrency = Number(readFlag(args, "--concurrency") ?? "2") || 2;
   const maxWaves = Number(readFlag(args, "--max-waves") ?? "20") || 20;
   const goalStartSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  // Create a single shared trace file for the entire goal so activities append instead of overwriting latest-trace.txt
+  if (!process.env["SANDCASTLE_TRACE_FILE"]) {
+    const goalTracer = new RunTracer(".sandcastle/logs", false);
+    process.env["SANDCASTLE_TRACE_FILE"] = goalTracer.traceFile;
+  }
 
   const serverProc = await ensureLocalTemporalServer(address);
   const nativeConnection = await NativeConnection.connect({ address });
