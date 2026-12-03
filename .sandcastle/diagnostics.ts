@@ -11,7 +11,7 @@
  *   npm --prefix .sandcastle run diagnose -- --file .sandcastle/logs/runs/trace-<id>.jsonl
  */
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { normalizeRepoCwd } from "./resilience.js";
@@ -290,6 +290,73 @@ export function formatAccountingReport(traceFile: string, spans: readonly PhaseS
   return lines.join("\n");
 }
 
+const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\))/gu;
+const SECRET_PATTERNS: readonly [RegExp, string][] = [
+  [/\b(?:sk-[A-Za-z0-9_-]{12,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|xox[a-zA-Z]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/gu, "[REDACTED]"],
+  [/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gu, "Bearer [REDACTED]"],
+  [/\b(api[_-]?key|token|secret|password)(\s*[:=]\s*)(["']?)[^\s"',;]{6,}\3/giu, "$1$2[REDACTED]"],
+  [/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu, "[REDACTED_EMAIL]"],
+];
+
+/**
+ * Deterministic, zero-LLM log sanitizer & compactor:
+ * strips ANSI escapes, masks secrets/emails, and collapses consecutive duplicate lines.
+ */
+export function sanitizeAndCompactLog(rawText: string): string {
+  let clean = rawText.replaceAll(ANSI_ESCAPE_RE, "");
+  for (const [pattern, replacement] of SECRET_PATTERNS) {
+    clean = clean.replaceAll(pattern, replacement);
+  }
+  const out: string[] = [];
+  let prev: string | null = null;
+  let repeatCount = 0;
+  const flushRepeats = (): void => {
+    if (repeatCount > 1) out.push(`... (repeated ${repeatCount}x)`);
+  };
+  for (const rawLine of clean.split(/\r?\n/u)) {
+    const line = rawLine.trimEnd();
+    if (prev !== null && line === prev) {
+      repeatCount += 1;
+      continue;
+    }
+    flushRepeats();
+    out.push(line);
+    prev = line;
+    repeatCount = 1;
+  }
+  flushRepeats();
+  return out.join("\n").trimEnd();
+}
+
+/**
+ * Projects a single raw `.log` file into a clean, ripgrep-ready `.txt` file under
+ * `<logsDir>/memory/` without modifying or deleting the original raw log.
+ */
+export function projectLogToMemory(sourceLogPath: string, memoryDir?: string): string | null {
+  if (!existsSync(sourceLogPath)) return null;
+  const raw = readFileSync(sourceLogPath, "utf8");
+  if (!raw.trim()) return null;
+  const targetDir = memoryDir ?? path.join(path.dirname(sourceLogPath), "memory");
+  mkdirSync(targetDir, { recursive: true });
+  const baseName = path.basename(sourceLogPath, path.extname(sourceLogPath));
+  const outPath = path.join(targetDir, `${baseName}.txt`);
+  const body = `# Source: ${sourceLogPath}\n${sanitizeAndCompactLog(raw)}\n`;
+  writeFileSync(outPath, body, "utf8");
+  return outPath;
+}
+
+/** Projects all raw `*.log` files in `logsDir` into `<logsDir>/memory/*.txt`. */
+export function projectAllLogsToMemory(logsDir: string): number {
+  if (!existsSync(logsDir)) return 0;
+  const memoryDir = path.join(logsDir, "memory");
+  let count = 0;
+  for (const entry of readdirSync(logsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith(".log")) continue;
+    if (projectLogToMemory(path.join(logsDir, entry.name), memoryDir)) count += 1;
+  }
+  return count;
+}
+
 function main(): void {
   normalizeRepoCwd();
   const argv = process.argv.slice(2);
@@ -300,6 +367,13 @@ function main(): void {
       ? path.resolve(process.cwd(), "..")
       : process.cwd();
   const logsDir = path.join(repoRoot, ".sandcastle", "logs");
+  if (argv.includes("--project-memory")) {
+    const count = projectAllLogsToMemory(logsDir);
+    console.log(
+      `Projected ${count} raw log(s) into ${path.join(logsDir, "memory")} (search with: rg -n '<term>' .sandcastle/logs/memory/)`,
+    );
+    return;
+  }
   const target = explicitFile ?? resolveLatestTraceFile(logsDir);
   if (!target) {
     console.log("No diagnostic trace found yet. Run `npm --prefix .sandcastle run start -- --goal <slug>` first.");

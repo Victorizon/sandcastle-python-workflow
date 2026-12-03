@@ -110,6 +110,7 @@ flowchart LR
   n_sandcastle_drift_watchdog_ts -.-> n_state_scratch
   n_sandcastle_fix_prompt_md --> n_scripts_check_py
   n_sandcastle_fix_prompt_md --> n_scripts_local_tracker_py
+  n_sandcastle_fix_prompt_md -.-> n_state_sandcastle_logs
   n_sandcastle_goal_closeout_ts --> n_sandcastle_agent_factory_ts
   n_sandcastle_goal_closeout_ts --> n_sandcastle_diagnostics_ts
   n_sandcastle_goal_closeout_ts --> n_sandcastle_goal_closeout_prompt_md
