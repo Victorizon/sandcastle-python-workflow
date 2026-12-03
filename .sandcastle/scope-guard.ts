@@ -60,6 +60,14 @@ export function parseSpecContract(specMarkdown: string, specPath = "docs/specs/s
 
 export function loadSpecForTicket(ticketId: string, repoRoot = process.cwd()): SpecContract | null {
   const featureSlug = ticketId.includes("/") ? ticketId.split("/")[0]! : ticketId;
+  // Prefer active `.scratch/<feature>/spec.md`, then fall back to `docs/specs/<feature>.md`.
+  const scratchSpec = path.join(repoRoot, ".scratch", featureSlug, "spec.md");
+  if (existsSync(scratchSpec)) {
+    return parseSpecContract(
+      readFileSync(scratchSpec, "utf8"),
+      path.relative(repoRoot, scratchSpec).replaceAll("\\", "/"),
+    );
+  }
   const specsDir = path.join(repoRoot, "docs", "specs");
   if (!existsSync(specsDir)) return null;
 
@@ -75,7 +83,9 @@ export function loadSpecForTicket(ticketId: string, repoRoot = process.cwd()): S
 }
 
 export function formatSpecContractForPrompt(contract: SpecContract | null): string {
-  if (!contract) return "(No feature spec found under docs/specs/ — use ticket acceptance criteria as scope boundary.)";
+  if (!contract) {
+    return "(No feature spec found under .scratch/<feature>/spec.md or docs/specs/ — use ticket acceptance criteria as scope boundary.)";
+  }
   const lines = [`Spec: ${contract.specPath}`];
   if (contract.requirements.length > 0) {
     lines.push("In-Scope Requirements:");
@@ -92,11 +102,31 @@ export function formatSpecContractForPrompt(contract: SpecContract | null): stri
   return lines.join("\n");
 }
 
+const IGNORED_HARNESS_PATHS = new Set([
+  "scripts/check.py",
+  "scripts/local_tracker.py",
+  "scripts/test_guard.py",
+  "scripts/adversarial_scan.py",
+]);
+
 function extractDeclaredTargetFiles(ticketMarkdown: string): Set<string> {
   const matches = ticketMarkdown.match(
     /\b(?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.(?:py|ts|tsx|js|ipynb|yml|yaml|json)\b/gu,
   );
-  return new Set((matches ?? []).map((f) => f.replaceAll("\\", "/")));
+  const files = (matches ?? [])
+    .map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => !IGNORED_HARNESS_PATHS.has(f));
+  return new Set(files);
+}
+
+function normalizeNumstatPath(rawPath: string): string {
+  // Handle git numstat rename syntax: `src/{old.py => new.py}` or `old.py => new.py`
+  const braceRename = /^(.*)\{[^{}]*=>\s*([^{}]*)\}(.*)$/u.exec(rawPath);
+  if (braceRename) {
+    return `${braceRename[1]}${braceRename[2]}${braceRename[3]}`.replaceAll("//", "/").trim();
+  }
+  const plainRename = /^.+=>\s*(.+)$/u.exec(rawPath);
+  return (plainRename ? plainRename[1]! : rawPath).trim();
 }
 
 /**
@@ -210,7 +240,8 @@ export function buildReviewScopeContext(params: {
   const changedFiles = params.numstatStdout
     .split(/\r?\n/u)
     .map((line) => line.split("\t")[2]?.trim())
-    .filter((f): f is string => Boolean(f));
+    .filter((f): f is string => Boolean(f))
+    .map(normalizeNumstatPath);
   const spec = loadSpecForTicket(params.ticketId, params.repoRoot);
   const audit = assessDiffScopeDrift({
     ticketMarkdown: params.ticketMarkdown,

@@ -310,6 +310,66 @@ export interface SandcastleActivities {
   }): Promise<void>;
 }
 
+export interface RawTrackerTicket {
+  readonly id: string;
+  readonly title: string;
+  readonly status: string;
+  readonly blocked_by?: readonly string[];
+  readonly split_depth?: number;
+}
+
+/**
+ * Normalizes raw `local_tracker.py list --json` output into a `TrackerGraphSnapshot`.
+ * Treats canonical `ready-for-agent` (plus legacy `open` / `in-progress`) as eligible when unblocked.
+ */
+export function buildTrackerGraphSnapshot(parsed: readonly RawTrackerTicket[]): TrackerGraphSnapshot {
+  const tickets: TrackerTicketSnapshot[] = parsed.map((t) => ({
+    id: t.id,
+    title: t.title,
+    status: t.status,
+    blockedBy: [...(t.blocked_by ?? [])],
+    splitDepth: t.split_depth ?? 0,
+    branch: `sandcastle/${t.id.toLowerCase().replaceAll(/[^a-z0-9/_-]+/gu, "-")}`,
+  }));
+
+  const doneStatuses = new Set(["resolved", "wontfix", "split"]);
+  const eligibleStatuses = new Set(["ready-for-agent", "open", "in-progress"]);
+  const byId = new Map(tickets.map((t) => [t.id, t]));
+  const readyIds: string[] = [];
+  const blockedIds: string[] = [];
+  const resolvedIds: string[] = [];
+  const needsHumanIds: string[] = [];
+
+  for (const t of tickets) {
+    if (doneStatuses.has(t.status)) {
+      if (t.status === "resolved") resolvedIds.push(t.id);
+      continue;
+    }
+    if (t.status === "ready-for-human") {
+      needsHumanIds.push(t.id);
+      continue;
+    }
+    const hasOpenBlocker = t.blockedBy.some((dep) => {
+      const target = byId.get(dep);
+      return !target || !doneStatuses.has(target.status);
+    });
+    if (hasOpenBlocker) {
+      blockedIds.push(t.id);
+    } else if (eligibleStatuses.has(t.status)) {
+      readyIds.push(t.id);
+    }
+  }
+
+  return {
+    tickets,
+    readyIds,
+    blockedIds,
+    resolvedIds,
+    needsHumanIds,
+    hasCycles: blockedIds.length > 0 && readyIds.length === 0 && needsHumanIds.length === 0,
+  };
+}
+
 export function mergeFindings(
   existing: readonly FindingRecord[],
   incoming: readonly FindingRecord[],
@@ -322,6 +382,8 @@ export function mergeFindings(
       summary: f.summary,
       repro: f.repro ?? prev?.repro,
       seenCount: (prev?.seenCount ?? 0) + 1,
+      ...(f.scopeBasis ?? prev?.scopeBasis ? { scopeBasis: f.scopeBasis ?? prev?.scopeBasis } : {}),
+      ...(f.reqId ?? prev?.reqId ? { reqId: f.reqId ?? prev?.reqId } : {}),
     };
   });
 }

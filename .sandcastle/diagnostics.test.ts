@@ -119,3 +119,33 @@ test("sanitizeAndCompactLog and projectLogToMemory strip ANSI, redact secrets/em
     rmSync(logsDir, { recursive: true, force: true });
   }
 });
+
+test("sanitizeAndCompactLog redacts env vars, JSON secrets, PEM keys, JWTs, and basic-auth URLs", () => {
+  const raw = [
+    "OPENAI_API_KEY=sk_live_env_secret_123456",
+    "GITHUB_TOKEN=gh_custom_token_value_99",
+    "AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "DB_PASSWORD=super_db_password_42",
+    '{"api_key": "json_secret_value_88", "token": "json_tok_777777"}',
+    "https://deploy:my_url_pass@example.internal/repo.git",
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEAsecretkeymaterial\n-----END RSA PRIVATE KEY-----",
+  ].join("\n");
+
+  const compact = sanitizeAndCompactLog(raw);
+  for (const leaked of [
+    "sk_live_env_secret_123456",
+    "gh_custom_token_value_99",
+    "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "super_db_password_42",
+    "json_secret_value_88",
+    "json_tok_777777",
+    "my_url_pass",
+    "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+    "MIIEowIBAAKCAQEAsecretkeymaterial",
+  ]) {
+    assert.equal(compact.includes(leaked), false, `Expected secret to be redacted: ${leaked}`);
+  }
+  assert.match(compact, /\[REDACTED_PRIVATE_KEY\]/u);
+  assert.match(compact, /\[REDACTED_JWT\]/u);
+});
