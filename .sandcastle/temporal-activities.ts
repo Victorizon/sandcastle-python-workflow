@@ -30,21 +30,40 @@ import {
   type GitReconcileResult,
   type MergeBatchResult,
   type PowPhaseResult,
+  type RawTrackerTicket,
   type ReviewPhaseResult,
   type RuntimeSignature,
   type SandcastleActivities,
   type TrackerGraphSnapshot,
   type TrackerTicketSnapshot,
   type VerifyPhaseResult,
+  buildTrackerGraphSnapshot,
   extractTicketLineBudget,
   isDiffSizeOnlyVerdict,
 } from "./temporal-types.js";
+
+const HEARTBEAT_INTERVAL_MS = 30_000;
 
 function heartbeat(detail: string): void {
   try {
     Context.current().heartbeat(detail);
   } catch {
     // Allow calling activities outside a live Temporal worker (e.g., direct unit tests)
+  }
+}
+
+export async function withPeriodicHeartbeat<T>(
+  detail: string,
+  fn: () => Promise<T>,
+  intervalMs = HEARTBEAT_INTERVAL_MS,
+): Promise<T> {
+  heartbeat(detail);
+  const timer = setInterval(() => heartbeat(detail), intervalMs);
+  timer.unref?.();
+  try {
+    return await fn();
+  } finally {
+    clearInterval(timer);
   }
 }
 
@@ -107,57 +126,7 @@ export function createSandcastleActivities(): SandcastleActivities {
       const raw = execFileSync(pythonBin, ["scripts/local_tracker.py", "list", "--json"], {
         encoding: "utf8",
       });
-      const parsed = JSON.parse(raw) as Array<{
-        id: string;
-        title: string;
-        status: string;
-        blocked_by?: string[];
-        split_depth?: number;
-      }>;
-      const tickets: TrackerTicketSnapshot[] = parsed.map((t) => ({
-        id: t.id,
-        title: t.title,
-        status: t.status,
-        blockedBy: t.blocked_by ?? [],
-        splitDepth: t.split_depth ?? 0,
-        branch: `sandcastle/${t.id.toLowerCase().replaceAll(/[^a-z0-9/_-]+/gu, "-")}`,
-      }));
-
-      const doneStatuses = new Set(["resolved", "wontfix", "split"]);
-      const byId = new Map(tickets.map((t) => [t.id, t]));
-      const readyIds: string[] = [];
-      const blockedIds: string[] = [];
-      const resolvedIds: string[] = [];
-      const needsHumanIds: string[] = [];
-
-      for (const t of tickets) {
-        if (doneStatuses.has(t.status)) {
-          if (t.status === "resolved") resolvedIds.push(t.id);
-          continue;
-        }
-        if (t.status === "ready-for-human") {
-          needsHumanIds.push(t.id);
-          continue;
-        }
-        const hasOpenBlocker = t.blockedBy.some((dep) => {
-          const target = byId.get(dep);
-          return !target || !doneStatuses.has(target.status);
-        });
-        if (hasOpenBlocker) {
-          blockedIds.push(t.id);
-        } else if (t.status === "open" || t.status === "in-progress") {
-          readyIds.push(t.id);
-        }
-      }
-
-      return {
-        tickets,
-        readyIds,
-        blockedIds,
-        resolvedIds,
-        needsHumanIds,
-        hasCycles: blockedIds.length > 0 && readyIds.length === 0 && needsHumanIds.length === 0,
-      };
+      return buildTrackerGraphSnapshot(JSON.parse(raw) as RawTrackerTicket[]);
     },
 
     async reconcileSliceGit(branch: string, ticketId?: string): Promise<GitReconcileResult> {
@@ -193,214 +162,221 @@ export function createSandcastleActivities(): SandcastleActivities {
     },
 
     async runBuilderPhase({ ticket, imageName }): Promise<BuilderPhaseResult> {
-      heartbeat(`build:${ticket.id}`);
-      mkdirSync(".sandcastle/logs", { recursive: true });
-      const safeId = ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-");
-      const ctx = makeRuntimeContext(imageName, pythonBin);
-      const res = await runWatchedContainer({
-        ticket: toPlannedTicket(ticket),
-        cycle: 1,
-        phase: "implement",
-        name: `Builder ${ticket.id}`,
-        promptFile: "./.sandcastle/implement-prompt.md",
-        promptArgs: { TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch },
-        startedAtMs: Date.now(),
-        logPath: `.sandcastle/logs/${safeId}-implement.log`,
-        recordPostMetrics: true,
-        ctx,
+      return withPeriodicHeartbeat(`build:${ticket.id}`, async () => {
+        mkdirSync(".sandcastle/logs", { recursive: true });
+        const safeId = ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-");
+        const ctx = makeRuntimeContext(imageName, pythonBin);
+        const res = await runWatchedContainer({
+          ticket: toPlannedTicket(ticket),
+          cycle: 1,
+          phase: "implement",
+          name: `Builder ${ticket.id}`,
+          promptFile: "./.sandcastle/implement-prompt.md",
+          promptArgs: { TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch },
+          startedAtMs: Date.now(),
+          logPath: `.sandcastle/logs/${safeId}-implement.log`,
+          recordPostMetrics: true,
+          ctx,
+        });
+        const candidateSha = getBranchSha(ticket.branch);
+        return {
+          ok: res.ok,
+          decomposed: res.decomposed,
+          candidateSha,
+          savedCommitOnToolCap: !res.ok && !res.decomposed && candidateSha !== null,
+          softDiffWarning: res.softDiffWarning ?? null,
+          failureReason: res.ok ? undefined : "Builder did not complete cleanly.",
+        };
       });
-      const candidateSha = getBranchSha(ticket.branch);
-      return {
-        ok: res.ok,
-        decomposed: res.decomposed,
-        candidateSha,
-        savedCommitOnToolCap: !res.ok && !res.decomposed && candidateSha !== null,
-        softDiffWarning: res.softDiffWarning ?? null,
-        failureReason: res.ok ? undefined : "Builder did not complete cleanly.",
-      };
     },
 
     async runVerifyPhase({ ticket, imageName }): Promise<VerifyPhaseResult> {
-      heartbeat(`verify:${ticket.id}`);
-      await using verifySandbox = await sandcastle.createSandbox({
-        sandbox: createDockerSandbox(imageName),
-        branch: ticket.branch,
-      });
-      const guardRes = await verifySandbox.exec("python scripts/test_guard.py --base main");
-      if (guardRes.exitCode !== 0) {
+      return withPeriodicHeartbeat(`verify:${ticket.id}`, async () => {
+        await using verifySandbox = await sandcastle.createSandbox({
+          sandbox: createDockerSandbox(imageName),
+          branch: ticket.branch,
+        });
+        const guardRes = await verifySandbox.exec("python scripts/test_guard.py --base main");
+        if (guardRes.exitCode !== 0) {
+          return {
+            passed: false,
+            tamperBlocked: true,
+            candidateSha: getBranchSha(ticket.branch),
+            failureDetails: guardRes.stdout.slice(-2000),
+          };
+        }
+        const checkRes = await verifySandbox.exec(
+          "python scripts/check.py && python scripts/adversarial_scan.py --base main",
+        );
         return {
-          passed: false,
-          tamperBlocked: true,
+          passed: checkRes.exitCode === 0,
+          tamperBlocked: false,
           candidateSha: getBranchSha(ticket.branch),
-          failureDetails: guardRes.stdout.slice(-2000),
+          failureDetails:
+            checkRes.exitCode === 0
+              ? undefined
+              : `${checkRes.stdout}\n${checkRes.stderr}`.trim().slice(-3000),
         };
-      }
-      const checkRes = await verifySandbox.exec(
-        "python scripts/check.py && python scripts/adversarial_scan.py --base main",
-      );
-      return {
-        passed: checkRes.exitCode === 0,
-        tamperBlocked: false,
-        candidateSha: getBranchSha(ticket.branch),
-        failureDetails:
-          checkRes.exitCode === 0
-            ? undefined
-            : `${checkRes.stdout}\n${checkRes.stderr}`.trim().slice(-3000),
-      };
+      });
     },
 
     async runPowPhase({ ticket, imageName }): Promise<PowPhaseResult> {
-      heartbeat(`pow:${ticket.id}`);
-      const tracer = new RunTracer(".sandcastle/logs", false);
-      const verdict = await runSliceProofOfWork({
-        imageName,
-        ticket: toPlannedTicket(ticket),
-        cycle: 1,
-        tracer,
-      });
-      if (!verdict) {
+      return withPeriodicHeartbeat(`pow:${ticket.id}`, async () => {
+        const tracer = new RunTracer(".sandcastle/logs", false);
+        const verdict = await runSliceProofOfWork({
+          imageName,
+          ticket: toPlannedTicket(ticket),
+          cycle: 1,
+          tracer,
+        });
+        if (!verdict) {
+          return {
+            status: "unavailable",
+            summary: "Proof-of-Work verdict unavailable (session/export failed).",
+            evidenceText: formatPowEvidenceForReviewer(null),
+          };
+        }
         return {
-          status: "unavailable",
-          summary: "Proof-of-Work verdict unavailable (session/export failed).",
-          evidenceText: formatPowEvidenceForReviewer(null),
+          status: "available",
+          summary: verdict.summary,
+          evidenceText: formatPowEvidenceForReviewer(verdict),
+          defectFound: verdict.status === "defect_found",
+          failingEvidence: verdict.failingEvidence,
         };
-      }
-      return {
-        status: "available",
-        summary: verdict.summary,
-        evidenceText: formatPowEvidenceForReviewer(verdict),
-        defectFound: verdict.status === "defect_found",
-        failingEvidence: verdict.failingEvidence,
-      };
+      });
     },
 
     async runReviewPhase({ ticket, imageName, round, powEvidence, softDiffWarning }): Promise<ReviewPhaseResult> {
-      heartbeat(`review:${ticket.id}:r${round}`);
-      await using reviewSandbox = await sandcastle.createSandbox({
-        sandbox: createDockerSandbox(imageName),
-        branch: ticket.branch,
+      return withPeriodicHeartbeat(`review:${ticket.id}:r${round}`, async () => {
+        await using reviewSandbox = await sandcastle.createSandbox({
+          sandbox: createDockerSandbox(imageName),
+          branch: ticket.branch,
+        });
+        const fullEvidence = softDiffWarning
+          ? `${powEvidence}\n\n[WATCHDOG SOFT-ZONE NOTE] ${softDiffWarning}`
+          : powEvidence;
+        let ticketMd = "";
+        let lineBudget = DEFAULT_DRIFT_CONFIG.maxDiffLines;
+        try {
+          ticketMd = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticket.id], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
+          lineBudget = extractTicketLineBudget(ticketMd, DEFAULT_DRIFT_CONFIG.maxDiffLines);
+        } catch { /* fallback to default drift budget */ }
+        const preNumstat = await reviewSandbox.exec("git diff --numstat main..HEAD");
+        const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(preNumstat.stdout);
+        const scopeCtx = buildReviewScopeContext({
+          ticketId: ticket.id, ticketMarkdown: ticketMd, numstatStdout: preNumstat.stdout,
+          measuredRawLines: rawLines, lineBudget,
+        });
+        const review = await reviewSandbox.run({
+          name: `Reviewer ${ticket.id} (round ${round})`,
+          agent: createAgent("high"),
+          promptFile: "./.sandcastle/review-prompt.md",
+          promptArgs: {
+            TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch,
+            POW_EVIDENCE: fullEvidence, SPEC_CONTRACT: scopeCtx.specContractPrompt, SCOPE_AUDIT: scopeCtx.scopeAuditPrompt,
+          },
+          maxIterations: 1,
+        });
+        // Reviewer is strictly read-only; check.py + adversarial_scan already passed in runVerifyPhase.
+        const verdict = parseVerdict(review.stdout);
+        const scopeBySummary = new Map((verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]));
+        const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => {
+          const sf = scopeBySummary.get(issue.trim().toLowerCase());
+          if (sf?.scopeBasis === "unspec_edge_case") recordScopeDiscovery({ ticketId: ticket.id, source: "reviewer", summary: issue });
+          return { id: normalizeFindingId(issue), summary: issue, seenCount: 1, ...(sf ? { scopeBasis: sf.scopeBasis, reqId: sf.reqId } : {}) };
+        });
+        const diffSizeOnly = isDiffSizeOnlyVerdict({
+          findings,
+          postCheckPassed: true,
+          measuredRawLines: rawLines,
+          measuredWeightedLines: weightedLines,
+          lineBudget,
+        });
+        const baseSummary = verdict?.summary ?? "Reviewer returned no structured verdict.";
+        const summary = diffSizeOnly
+          ? `${baseSummary} (measured: ${rawLines} raw / ${weightedLines} weighted lines across ${diffFiles} file(s) vs limit ${lineBudget})`
+          : baseSummary;
+        return {
+          approved: Boolean(verdict?.approved),
+          postCheckPassed: true,
+          summary,
+          findings,
+          diffSizeOnly,
+        };
       });
-      const fullEvidence = softDiffWarning
-        ? `${powEvidence}\n\n[WATCHDOG SOFT-ZONE NOTE] ${softDiffWarning}`
-        : powEvidence;
-      let ticketMd = "";
-      let lineBudget = DEFAULT_DRIFT_CONFIG.maxDiffLines;
-      try {
-        ticketMd = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticket.id], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
-        lineBudget = extractTicketLineBudget(ticketMd, DEFAULT_DRIFT_CONFIG.maxDiffLines);
-      } catch { /* fallback to default drift budget */ }
-      const preNumstat = await reviewSandbox.exec("git diff --numstat main..HEAD");
-      const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(preNumstat.stdout);
-      const scopeCtx = buildReviewScopeContext({
-        ticketId: ticket.id, ticketMarkdown: ticketMd, numstatStdout: preNumstat.stdout,
-        measuredRawLines: rawLines, lineBudget,
-      });
-      const review = await reviewSandbox.run({
-        name: `Reviewer ${ticket.id} (round ${round})`,
-        agent: createAgent("high"),
-        promptFile: "./.sandcastle/review-prompt.md",
-        promptArgs: {
-          TICKET_ID: ticket.id, TICKET_TITLE: ticket.title, BRANCH: ticket.branch,
-          POW_EVIDENCE: fullEvidence, SPEC_CONTRACT: scopeCtx.specContractPrompt, SCOPE_AUDIT: scopeCtx.scopeAuditPrompt,
-        },
-        maxIterations: 1,
-      });
-      // Reviewer is strictly read-only; check.py + adversarial_scan already passed in runVerifyPhase.
-      const verdict = parseVerdict(review.stdout);
-      const scopeBySummary = new Map((verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]));
-      const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => {
-        const sf = scopeBySummary.get(issue.trim().toLowerCase());
-        if (sf?.scopeBasis === "unspec_edge_case") recordScopeDiscovery({ ticketId: ticket.id, source: "reviewer", summary: issue });
-        return { id: normalizeFindingId(issue), summary: issue, seenCount: 1, ...(sf ? { scopeBasis: sf.scopeBasis, reqId: sf.reqId } : {}) };
-      });
-      const diffSizeOnly = isDiffSizeOnlyVerdict({
-        findings,
-        postCheckPassed: true,
-        measuredRawLines: rawLines,
-        measuredWeightedLines: weightedLines,
-        lineBudget,
-      });
-      const baseSummary = verdict?.summary ?? "Reviewer returned no structured verdict.";
-      const summary = diffSizeOnly
-        ? `${baseSummary} (measured: ${rawLines} raw / ${weightedLines} weighted lines across ${diffFiles} file(s) vs limit ${lineBudget})`
-        : baseSummary;
-      return {
-        approved: Boolean(verdict?.approved),
-        postCheckPassed: true,
-        summary,
-        findings,
-        diffSizeOnly,
-      };
     },
 
     async runFixPhase({ ticket, imageName, source, details }): Promise<BuilderPhaseResult> {
-      heartbeat(`fix:${ticket.id}`);
-      mkdirSync(".sandcastle/logs", { recursive: true });
-      const safeId = ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-");
-      const ctx = makeRuntimeContext(imageName, pythonBin);
-      const res = await runWatchedContainer({
-        ticket: toPlannedTicket(ticket),
-        cycle: 1,
-        phase: "fix",
-        name: `Fixer ${ticket.id}`,
-        promptFile: "./.sandcastle/fix-prompt.md",
-        promptArgs: {
-          TICKET_ID: ticket.id,
-          TICKET_TITLE: ticket.title,
-          BRANCH: ticket.branch,
-          FAILURE_SOURCE: source,
-          FAILURE_DETAILS: details,
-        },
-        startedAtMs: Date.now(),
-        logPath: `.sandcastle/logs/${safeId}-implement.log`,
-        recordPostMetrics: false,
-        ctx,
+      return withPeriodicHeartbeat(`fix:${ticket.id}`, async () => {
+        mkdirSync(".sandcastle/logs", { recursive: true });
+        const safeId = ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-");
+        const ctx = makeRuntimeContext(imageName, pythonBin);
+        const res = await runWatchedContainer({
+          ticket: toPlannedTicket(ticket),
+          cycle: 1,
+          phase: "fix",
+          name: `Fixer ${ticket.id}`,
+          promptFile: "./.sandcastle/fix-prompt.md",
+          promptArgs: {
+            TICKET_ID: ticket.id,
+            TICKET_TITLE: ticket.title,
+            BRANCH: ticket.branch,
+            FAILURE_SOURCE: source,
+            FAILURE_DETAILS: details,
+          },
+          startedAtMs: Date.now(),
+          logPath: `.sandcastle/logs/${safeId}-fix-${Date.now()}.log`,
+          recordPostMetrics: false,
+          ctx,
+        });
+        const candidateSha = getBranchSha(ticket.branch);
+        return {
+          ok: res.ok,
+          decomposed: res.decomposed,
+          candidateSha,
+          savedCommitOnToolCap: !res.ok && !res.decomposed && candidateSha !== null,
+          softDiffWarning: res.softDiffWarning ?? null,
+        };
       });
-      const candidateSha = getBranchSha(ticket.branch);
-      return {
-        ok: res.ok,
-        decomposed: res.decomposed,
-        candidateSha,
-        savedCommitOnToolCap: !res.ok && !res.decomposed && candidateSha !== null,
-        softDiffWarning: res.softDiffWarning ?? null,
-      };
     },
 
     async runSplitPhase({ ticket, imageName, reason }): Promise<{ decomposed: boolean; summary: string }> {
-      heartbeat(`split:${ticket.id}`);
-      const ctx = makeRuntimeContext(imageName, pythonBin);
-      const decomposed = await handleDriftRemediation(
-        toPlannedTicket(ticket),
-        new DriftDetectedError("diff_size_explosion", reason),
-        "(operator/workflow requested split)",
-        1,
-        ctx,
-      );
-      return {
-        decomposed,
-        summary: decomposed
-          ? `Split ${ticket.id} into ordered child slices.`
-          : `Could not auto-split ${ticket.id}.`,
-      };
+      return withPeriodicHeartbeat(`split:${ticket.id}`, async () => {
+        const ctx = makeRuntimeContext(imageName, pythonBin);
+        const decomposed = await handleDriftRemediation(
+          toPlannedTicket(ticket),
+          new DriftDetectedError("diff_size_explosion", reason),
+          "(operator/workflow requested split)",
+          1,
+          ctx,
+        );
+        return {
+          decomposed,
+          summary: decomposed
+            ? `Split ${ticket.id} into ordered child slices.`
+            : `Could not auto-split ${ticket.id}.`,
+        };
+      });
     },
 
     async mergeAndVerifyBatch({ tickets, imageName, wave }): Promise<MergeBatchResult> {
-      heartbeat(`merge:wave-${wave}`);
-      const ctx = makeRuntimeContext(imageName, pythonBin);
-      const planned = tickets.map(toPlannedTicket);
-      const result = await runMergeGate(planned, wave, ctx);
-      if (result.ok && result.blockedIds.length === 0) {
-        return { shippedIds: [...result.shippedIds], blockedIds: [], rolledBack: false, hostOnlyFailure: false };
-      }
-      const runtimeSignature = captureRuntimeSignature(pythonBin, imageName);
-      return {
-        shippedIds: [...result.shippedIds],
-        blockedIds: [...result.blockedIds],
-        rolledBack: result.blockedIds.length > 0,
-        hostOnlyFailure: result.blockedIds.length > 0,
-        failureDetails: result.summary,
-        runtimeSignature,
-      };
+      return withPeriodicHeartbeat(`merge:wave-${wave}`, async () => {
+        const ctx = makeRuntimeContext(imageName, pythonBin);
+        const planned = tickets.map(toPlannedTicket);
+        const result = await runMergeGate(planned, wave, ctx);
+        if (result.ok && result.blockedIds.length === 0) {
+          return { shippedIds: [...result.shippedIds], blockedIds: [], rolledBack: false, hostOnlyFailure: false };
+        }
+        const runtimeSignature = captureRuntimeSignature(pythonBin, imageName);
+        return {
+          shippedIds: [...result.shippedIds],
+          blockedIds: [...result.blockedIds],
+          rolledBack: result.blockedIds.length > 0,
+          hostOnlyFailure: result.blockedIds.length > 0,
+          failureDetails: result.summary,
+          runtimeSignature,
+        };
+      });
     },
 
     async runFinalGoalGate(): Promise<{ passed: boolean; summary: string }> {
@@ -434,8 +410,9 @@ export function createSandcastleActivities(): SandcastleActivities {
     },
 
     async runStrategistTriage(params) {
-      heartbeat(`strategist:${params.ticket.id}`);
-      return runStrategistTriageActivity(params);
+      return withPeriodicHeartbeat(`strategist:${params.ticket.id}`, () =>
+        runStrategistTriageActivity(params),
+      );
     },
 
     async notifyOperator(params) {

@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { buildCoachNudges } from "./coach.js";
 import {
   assessDiffScopeDrift,
+  buildReviewScopeContext,
   countOpenScopeDiscoveries,
   detectScopeCreepFindings,
   findScopeExpandingSubtickets,
   formatSpecContractForPrompt,
+  loadSpecForTicket,
   parseSpecContract,
   recordScopeDiscovery,
 } from "./scope-guard.js";
 import { classifyStopDeterministically } from "./temporal-strategist.js";
+import { mergeFindings } from "./temporal-types.js";
 
 test("Layer 1: parses REQ/INV/OUT spec contract and locks unspec_edge_case findings as Strategic Scope Decisions", () => {
   const spec = parseSpecContract(
@@ -109,6 +112,55 @@ test("Layer 3 & Mid-Project Re-Grill: tracks Splitter scope expansions and trigg
       scopeDiscoveryFiles: counts.files,
     });
     assert.ok(nudges.some((n) => /mid-project \$grill-me/u.test(n.title)));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("P0 regression: loadSpecForTicket reads .scratch/<feature>/spec.md, ignores scripts/check.py, handles git renames, and mergeFindings preserves scopeBasis", () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), "sandcastle-scope-p0-"));
+  try {
+    mkdirSync(path.join(tmp, ".scratch", "billing"), { recursive: true });
+    writeFileSync(
+      path.join(tmp, ".scratch", "billing", "spec.md"),
+      "- **REQ-01:** Export invoices\n- **OUT-01:** Multi-currency FX\n",
+      "utf8",
+    );
+    const loaded = loadSpecForTicket("billing/01", tmp);
+    assert.ok(loaded);
+    assert.equal(loaded.specPath, ".scratch/billing/spec.md");
+    assert.equal(loaded.requirements[0]?.id, "REQ-01");
+    assert.equal(loaded.outOfScope[0]?.id, "OUT-01");
+
+    // Acceptance criteria mentioning `scripts/check.py` must NOT trigger false scope drift on src/ edits
+    const noFalsePositive = assessDiffScopeDrift({
+      ticketMarkdown: "Acceptance criteria:\n- `python scripts/check.py` passes\n",
+      changedFiles: ["src/app/billing.py"],
+      measuredRawLines: 25,
+      lineBudget: 200,
+    });
+    assert.equal(noFalsePositive.hasScopeWarnings, false);
+
+    // Git rename syntax `src/app/{old.py => billing.py}` must resolve cleanly to `src/app/billing.py`
+    const reviewCtx = buildReviewScopeContext({
+      ticketId: "billing/01",
+      ticketMarkdown: "Targets: `src/app/billing.py`",
+      numstatStdout: "12\t4\tsrc/app/{old.py => billing.py}\n",
+      measuredRawLines: 16,
+      lineBudget: 200,
+      repoRoot: tmp,
+    });
+    assert.match(reviewCtx.specContractPrompt, /REQ-01/u);
+    assert.match(reviewCtx.scopeAuditPrompt, /Scope audit clean/u);
+
+    // mergeFindings must preserve scopeBasis and reqId so deterministic Scope Creep Lock #8 fires
+    const merged = mergeFindings(
+      [],
+      [{ id: "fx-edge", summary: "Add multi-currency FX", seenCount: 1, scopeBasis: "unspec_edge_case", reqId: "OUT-01" }],
+    );
+    assert.equal(merged[0]?.scopeBasis, "unspec_edge_case");
+    assert.equal(merged[0]?.reqId, "OUT-01");
+    assert.equal(detectScopeCreepFindings(merged).detected, true);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }

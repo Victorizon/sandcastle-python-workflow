@@ -22,6 +22,8 @@ import {
 } from "./preflight.js";
 import { resolvePythonBin } from "./resilience.js";
 import type { PlannedTicket, SliceRuntimeContext } from "./slice-container.js";
+import { withPeriodicHeartbeat } from "./temporal-activities.js";
+import { buildTrackerGraphSnapshot } from "./temporal-types.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const PYTHON_BIN = resolvePythonBin(REPO_ROOT);
@@ -213,4 +215,21 @@ test("mergeAndVerifyBatch real git rollback restores HEAD and deletes untracked 
     rmSync(repoDir, { recursive: true, force: true });
     rmSync(logsDir, { recursive: true, force: true });
   }
+});
+
+test("P0 contract: buildTrackerGraphSnapshot treats canonical ready-for-agent tickets as ready and withPeriodicHeartbeat runs cleanly", async () => {
+  const graph = buildTrackerGraphSnapshot([
+    { id: "feat/01", title: "Ready canonical slice", status: "ready-for-agent", blocked_by: [], split_depth: 0 },
+    { id: "feat/02", title: "Blocked child slice", status: "ready-for-agent", blocked_by: ["feat/01"], split_depth: 1 },
+    { id: "feat/03", title: "Escalated slice", status: "ready-for-human", blocked_by: [], split_depth: 0 },
+    { id: "feat/00", title: "Done parent", status: "split", blocked_by: [], split_depth: 0 },
+  ]);
+
+  assert.deepEqual(graph.readyIds, ["feat/01"]);
+  assert.deepEqual(graph.blockedIds, ["feat/02"]);
+  assert.deepEqual(graph.needsHumanIds, ["feat/03"]);
+  assert.equal(graph.hasCycles, false);
+
+  const result = await withPeriodicHeartbeat("test:hb", async () => "ok", 5);
+  assert.equal(result, "ok");
 });

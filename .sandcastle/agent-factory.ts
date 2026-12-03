@@ -54,7 +54,7 @@ export function createDockerSandbox(
     const credsPath = path.join(home, ".claude", ".credentials.json");
     if (existsSync(credsPath)) {
       mounts.push({
-        hostPath: "~/.claude/.credentials.json",
+        hostPath: credsPath,
         sandboxPath: "/home/agent/.claude/.credentials.json",
         readonly: true,
       });
@@ -63,11 +63,25 @@ export function createDockerSandbox(
     const authPath = path.join(home, ".codex", "auth.json");
     if (existsSync(authPath)) {
       mounts.push({
-        hostPath: "~/.codex/auth.json",
+        hostPath: authPath,
         sandboxPath: "/home/agent/.codex/auth.json",
         readonly: true,
       });
     }
+  }
+
+  // Expose sanitized, redacted log memory read-only inside containers when present on host.
+  const repoRoot =
+    path.basename(process.cwd()) === ".sandcastle"
+      ? path.resolve(process.cwd(), "..")
+      : process.cwd();
+  const memoryDir = path.join(repoRoot, ".sandcastle", "logs", "memory");
+  if (existsSync(memoryDir)) {
+    mounts.push({
+      hostPath: memoryDir,
+      sandboxPath: "/home/agent/workspace/.sandcastle/logs/memory",
+      readonly: true,
+    });
   }
 
   return docker({
