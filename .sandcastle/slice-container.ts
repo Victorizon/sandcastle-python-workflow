@@ -314,6 +314,11 @@ export async function runWatchedContainer(params: {
         outcome: decomposed ? "decomposed" : "escalated",
         durationMs: performance.now() - tPhase,
         detail: postDrift.message,
+        logFile: params.logPath,
+        toolCalls: watchdog.toolCallCount,
+        contextTokens: lastCtx?.tokens,
+        contextLimit: lastCtx?.limit,
+        diffLines,
       });
       return { ok: false, decomposed };
     }
@@ -325,6 +330,11 @@ export async function runWatchedContainer(params: {
       outcome: "pass",
       durationMs: performance.now() - tPhase,
       detail: `${diffFiles} file(s), ${diffLines} line(s) (${weightedLines} weighted)`,
+      logFile: params.logPath,
+      toolCalls: watchdog.toolCallCount,
+      contextTokens: lastCtx?.tokens,
+      contextLimit: lastCtx?.limit,
+      diffLines,
     });
     return { ok: true, decomposed: false, softDiffWarning };
   } catch (err) {

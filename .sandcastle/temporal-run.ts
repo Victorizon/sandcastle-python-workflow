@@ -19,6 +19,12 @@ import { NativeConnection, Worker } from "@temporalio/worker";
 import { resolveAgentKind } from "./agent-factory.js";
 import { RunTracer } from "./diagnostics.js";
 import { runGoalCloseout } from "./goal-closeout.js";
+import {
+  computeCrossRunTrends,
+  generateImprovementProposals,
+  loadAllRunTraces,
+  writeImprovementBacklog,
+} from "./telemetry-trends.js";
 import { writePmHtmlReport } from "./pm-report.js";
 import { REPO_MUTATION_LOCK, acquireRunLock, assertCleanGitWorktree } from "./preflight.js";
 import { normalizeRepoCwd, resolvePythonBin } from "./resilience.js";
@@ -224,9 +230,15 @@ async function main(): Promise<void> {
     });
 
     const reportPath = writeSummaryReport(finalState);
+    const trends = computeCrossRunTrends(loadAllRunTraces(".sandcastle/logs"));
+    const proposals = generateImprovementProposals(trends);
+    const backlogPath = writeImprovementBacklog(".sandcastle/logs", trends, proposals);
     console.log(`\nGoal [${finalState.goalId}] finished: ${finalState.outcome}`);
     console.log(`Summary: ${finalState.summary}`);
     console.log(`PM HTML Report: ${reportPath}`);
+    if (proposals.length > 0) {
+      console.log(`Improvement Backlog (${proposals.length} proposal(s)): ${backlogPath}`);
+    }
     if (finalState.outcome === "goal_complete" && !args.includes("--skip-closeout")) {
       await runGoalCloseout({
         goalId: finalState.goalId,

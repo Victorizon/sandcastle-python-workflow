@@ -15,14 +15,26 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, write
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { normalizeRepoCwd } from "./resilience.js";
+import {
+  type FailureCategory,
+  classifyFailureCategory,
+  computeCrossRunTrends,
+  exportSpanOtlpAsync,
+  formatTrendsReport,
+  generateImprovementProposals,
+  loadAllRunTraces,
+  writeImprovementBacklog,
+} from "./telemetry-trends.js";
 
 export type PhaseName =
   | "planner"
   | "implement"
+  | "verify"
   | "pow_verify"
   | "review"
   | "fix"
   | "decompose"
+  | "strategist"
   | "merge"
   | "host_check"
   | "pow_merge_verify"
@@ -40,6 +52,11 @@ export interface PhaseSpan {
   readonly durationMs: number;
   readonly detail?: string;
   readonly logFile?: string;
+  readonly failureCategory?: FailureCategory;
+  readonly toolCalls?: number;
+  readonly contextTokens?: number;
+  readonly contextLimit?: number;
+  readonly diffLines?: number;
 }
 
 export interface PhaseTimingSummary {
@@ -97,13 +114,17 @@ export class RunTracer {
   }
 
   recordSpan(input: Omit<PhaseSpan, "timestamp" | "runId">): PhaseSpan {
+    const failureCategory =
+      input.failureCategory ?? classifyFailureCategory(input.phase, input.outcome, input.detail);
     const span: PhaseSpan = {
       timestamp: new Date().toISOString(),
       runId: this.runId,
       ...input,
+      ...(failureCategory ? { failureCategory } : {}),
       durationMs: Math.max(0, Math.round(input.durationMs)),
     };
     appendFileSync(this.traceFile, `${JSON.stringify(span)}\n`, "utf8");
+    exportSpanOtlpAsync(span);
     return span;
   }
 }
@@ -382,6 +403,15 @@ function main(): void {
     console.log(
       `Projected ${count} raw log(s) into ${path.join(logsDir, "memory")} (search with: rg -n '<term>' .sandcastle/logs/memory/)`,
     );
+    return;
+  }
+  if (argv.includes("--trends")) {
+    const runs = loadAllRunTraces(logsDir);
+    const trends = computeCrossRunTrends(runs);
+    const proposals = generateImprovementProposals(trends);
+    const backlogPath = writeImprovementBacklog(logsDir, trends, proposals);
+    console.log(formatTrendsReport(trends, proposals));
+    console.log(`\nImprovement backlog updated: ${backlogPath}`);
     return;
   }
   const target = explicitFile ?? resolveLatestTraceFile(logsDir);
