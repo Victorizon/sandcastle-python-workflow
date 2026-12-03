@@ -36,6 +36,7 @@ Single-context repo (`GLOSSARY.md` + `docs/adr/`). Read `GLOSSARY.md` and releva
 - **Safety invariant:** Processing logic must fail closed on errors or missing signals (see `docs/adr/0002-fail-closed-decisions.md`).
 - **Rejected ideas:** Check `.out-of-scope/` before proposing architectural changes.
 - **Workflow Coach:** Run `npm --prefix .sandcastle run coach` or use the `.agents/skills/workflow-coach` skill for live state-aware next steps and latest PM HTML reports.
+- **Past run memory:** Search sanitized prior logs deterministically with `rg -n '<term>' .sandcastle/logs/memory/` (refresh with `npm --prefix .sandcastle run diagnose -- --project-memory`).
 
 ## Communication Style (PM-First)
 

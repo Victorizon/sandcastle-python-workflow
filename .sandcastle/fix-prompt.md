@@ -29,6 +29,7 @@ An earlier implementation pass was challenged by **{{FAILURE_SOURCE}}**. Fix eve
 - `fd <name>` / `rg <pattern>` — instant `.gitignore`-aware file & text search.
 - `ast-grep --pattern '<code-shape>' --lang python` — syntax-aware AST search & safe refactors.
 - `pytest --testmon` — fast affected-only test feedback before running full `python scripts/check.py`.
+- `rg -n '<term>' .sandcastle/logs/memory/` — search sanitized past run logs (if present) for prior errors or commands.
 
 # EXECUTION RULES
 

@@ -9,7 +9,7 @@ import { Output } from "@ai-hero/sandcastle";
 import { z } from "zod";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { STOP_REASON_LABELS, type StopReason } from "./dashboard.js";
-import type { RunTracer } from "./diagnostics.js";
+import { projectLogToMemory, type RunTracer } from "./diagnostics.js";
 import { DriftDetectedError, type DriftKind, DriftWatchdog, parseGitNumstat } from "./drift-watchdog.js";
 import { notifyOperator } from "./notify-operator.js";
 import { commitScratchState } from "./preflight.js";
@@ -360,5 +360,10 @@ export async function runWatchedContainer(params: {
     throw err;
   } finally {
     watchdog.dispose();
+    try {
+      projectLogToMemory(params.logPath);
+    } catch {
+      // Non-fatal: raw log stays intact even if memory projection fails
+    }
   }
 }

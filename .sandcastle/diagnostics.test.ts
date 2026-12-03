@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -9,7 +9,10 @@ import {
   formatAccountingReport,
   formatDiagnoseReport,
   loadTraceSpans,
+  projectAllLogsToMemory,
+  projectLogToMemory,
   resolveLatestTraceFile,
+  sanitizeAndCompactLog,
   summarizeTrace,
 } from "./diagnostics.js";
 
@@ -72,4 +75,47 @@ test("PR #71: computeProjectAccounting computes active vs summed time and isolat
   const text = formatAccountingReport("trace.jsonl", spans);
   assert.match(text, /Malformed intervals: 1/u);
   assert.match(text, /Active wall time:\s+1\.5 min/u);
+});
+
+test("sanitizeAndCompactLog and projectLogToMemory strip ANSI, redact secrets/emails, collapse repeats, and keep raw logs intact", () => {
+  const raw = [
+    "\x1B[31mERROR:\x1B[0m auth failed with sk-secret1234567890abcdef and Bearer eyJhbGciOiJIUzI1NiJ9.payload",
+    "contact admin@example.com or set api_key=super_secret_value_99",
+    "polling status...",
+    "polling status...",
+    "polling status...",
+    "pytest failed: AssertionError in test_demo",
+  ].join("\n");
+
+  const compact = sanitizeAndCompactLog(raw);
+  assert.doesNotMatch(compact, /\x1B\[/u);
+  assert.doesNotMatch(compact, /sk-secret1234567890abcdef/u);
+  assert.doesNotMatch(compact, /eyJhbGciOiJIUzI1NiJ9/u);
+  assert.doesNotMatch(compact, /super_secret_value_99/u);
+  assert.doesNotMatch(compact, /admin@example\.com/u);
+  assert.match(compact, /\[REDACTED\]/u);
+  assert.match(compact, /\[REDACTED_EMAIL\]/u);
+  assert.match(compact, /\.\.\. \(repeated 3x\)/u);
+  assert.match(compact, /pytest failed: AssertionError in test_demo/u);
+
+  const logsDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-mem-"));
+  try {
+    const rawLog = path.join(logsDir, "trace-1-c1-implement.log");
+    writeFileSync(rawLog, raw, "utf8");
+    writeFileSync(path.join(logsDir, "empty.log"), "   \n", "utf8");
+
+    const singleOut = projectLogToMemory(rawLog);
+    assert.ok(singleOut);
+    assert.ok(singleOut.endsWith(path.join("memory", "trace-1-c1-implement.txt")));
+    const projected = readFileSync(singleOut, "utf8");
+    assert.match(projected, /^# Source: /u);
+    assert.match(projected, /pytest failed: AssertionError in test_demo/u);
+    // Raw log must remain completely untouched
+    assert.equal(readFileSync(rawLog, "utf8"), raw);
+
+    assert.equal(projectAllLogsToMemory(logsDir), 1);
+    assert.equal(projectLogToMemory(path.join(logsDir, "missing.log")), null);
+  } finally {
+    rmSync(logsDir, { recursive: true, force: true });
+  }
 });
