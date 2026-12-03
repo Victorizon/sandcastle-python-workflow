@@ -832,3 +832,77 @@ test("PR #65: promote_prototype signal resets evidence, runs fresh Verifier -> P
     await testEnv.teardown();
   }
 });
+
+test("Parallel PoW + Independent Reviewer run concurrently and PoW defects block merge even if Reviewer approves", async () => {
+  const testEnv = await TestWorkflowEnvironment.createLocal();
+  try {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let fixCalls = 0;
+    let powRound = 0;
+    let currentSha = "cand-v1";
+
+    const activities = makeStubActivities({
+      reconcileSliceGit: async () => ({ baseSha: "base000", candidateSha: currentSha, hasUncommittedEdits: false }),
+      runVerifyPhase: async () => ({ passed: true, tamperBlocked: false, candidateSha: currentSha }),
+      runPowPhase: async () => {
+        powRound += 1;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 80));
+        inFlight -= 1;
+        if (powRound === 1) {
+          return {
+            status: "available",
+            summary: "Edge-case crash found",
+            evidenceText: "PoW failed on empty payload",
+            defectFound: true,
+            failingEvidence: ["Empty payload raises ValueError instead of fail-closed"],
+          };
+        }
+        return { status: "available", summary: "All probes verified", evidenceText: "ok", defectFound: false };
+      },
+      runReviewPhase: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 80));
+        inFlight -= 1;
+        return {
+          approved: true,
+          postCheckPassed: true,
+          summary: "Looks clean",
+          findings: [],
+          diffSizeOnly: false,
+        };
+      },
+      runFixPhase: async ({ details }) => {
+        fixCalls += 1;
+        assert.match(details, /\[PoW\] Empty payload raises ValueError/u);
+        currentSha = "cand-v2";
+        return { ok: true, decomposed: false, candidateSha: currentSha, savedCommitOnToolCap: false, softDiffWarning: null };
+      },
+    });
+
+    const worker = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-parallel-pow-review",
+      workflowsPath: WORKFLOWS_PATH,
+      activities,
+    });
+
+    const result = await worker.runUntil(async () =>
+      testEnv.client.workflow.execute(sliceWorkflow, {
+        taskQueue: "test-parallel-pow-review",
+        workflowId: "slice-parallel-pow-1",
+        args: [{ ticket: TICKET_1, imageName: "img", lineageBudget: 2 }],
+      }),
+    );
+
+    assert.equal(maxInFlight, 2, "PoW and Reviewer MUST execute concurrently");
+    assert.equal(fixCalls, 1, "PoW defect MUST block merge and trigger Fixer even when Reviewer approved");
+    assert.equal(result.outcome, "ready_to_merge");
+    assert.equal(result.candidateSha, "cand-v2");
+  } finally {
+    await testEnv.teardown();
+  }
+});

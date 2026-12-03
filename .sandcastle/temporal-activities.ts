@@ -267,6 +267,8 @@ export function createSandcastleActivities(): SandcastleActivities {
         status: "available",
         summary: verdict.summary,
         evidenceText: formatPowEvidenceForReviewer(verdict),
+        defectFound: verdict.status === "defect_found",
+        failingEvidence: verdict.failingEvidence,
       };
     },
 
