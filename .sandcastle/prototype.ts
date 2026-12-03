@@ -296,6 +296,7 @@ async function runPrototype(): Promise<void> {
       ].join("\n");
       const watchdog = new DriftWatchdog();
       let runErr: unknown = null;
+      const logPath = path.join(".sandcastle", "logs", `prototype-${slug}-${v.label.toLowerCase()}.log`);
       try {
         if (parent?.fork && !noFork) {
           console.log(`  --> Forking Variant ${v.label} (${v.name}) onto ${branch}`);
@@ -306,6 +307,7 @@ async function runPrototype(): Promise<void> {
             sandbox: makeDocker(), name: `[P] ${displayLabel} Variant ${v.label}`,
             agent: createAgent("medium", undefined, { captureSessions: false }),
             branchStrategy: { type: "branch", branch }, prompt, signal: watchdog.signal, maxIterations: 4,
+            logging: { type: "file", path: logPath, onAgentStreamEvent: (ev) => watchdog.onEvent(ev) },
           });
         }
       } catch (err) { runErr = err; } finally { watchdog.dispose(); }
@@ -320,10 +322,16 @@ async function runPrototype(): Promise<void> {
   const scored = await Promise.all(
     DEFAULT_VARIANTS.map(async (v) => {
       const branch = `prototype/${slug}-${v.label.toLowerCase()}`;
-      await using sandbox = await sandcastle.createSandbox({
-        sandbox: makeDocker(),
-        branch,
-      });
+      const vMeta = variantStatus.get(v.label);
+      if (!vMeta?.commitSha) {
+        const card: VariantScorecard = {
+          variant: v.label, name: v.name, branch, commitSha: null,
+          sessionStatus: vMeta?.sessionStatus ?? "stopped_early", checkPassed: false,
+          diffFiles: 0, diffLines: 0, coveragePercent: null, mutationScore: null, deterministicRankScore: 0,
+        };
+        return { card, snippet: `### Variant ${v.label} (${branch})\n(no committed changes — variant failed before committing)` };
+      }
+      await using sandbox = await sandcastle.createSandbox({ sandbox: makeDocker(), branch });
       const check = await sandbox.exec("python scripts/check.py");
       const numstat = await sandbox.exec("git diff --numstat main..HEAD");
       const diffStat = await sandbox.exec("git diff --stat main..HEAD");
@@ -331,24 +339,11 @@ async function runPrototype(): Promise<void> {
       const { files: diffFiles, lines: diffLines } = parseGitNumstat(numstat.stdout);
       const { coveragePercent, mutationScore } = parseCheckMetrics(check.stdout);
 
-      const vMeta = variantStatus.get(v.label);
       const card: VariantScorecard = {
-        variant: v.label,
-        name: v.name,
-        branch,
-        commitSha: vMeta?.commitSha ?? null,
-        sessionStatus: vMeta?.sessionStatus ?? "ok",
-        checkPassed: check.exitCode === 0,
-        diffFiles,
-        diffLines,
-        coveragePercent,
-        mutationScore,
-        deterministicRankScore: computeDeterministicScore({
-          checkPassed: check.exitCode === 0,
-          coveragePercent,
-          mutationScore,
-          diffLines,
-        }),
+        variant: v.label, name: v.name, branch, commitSha: vMeta.commitSha,
+        sessionStatus: vMeta.sessionStatus, checkPassed: check.exitCode === 0,
+        diffFiles, diffLines, coveragePercent, mutationScore,
+        deterministicRankScore: computeDeterministicScore({ checkPassed: check.exitCode === 0, coveragePercent, mutationScore, diffLines }),
       };
       const diffPreview = fullDiff.stdout.trim().slice(0, 8000);
       const snippet = [

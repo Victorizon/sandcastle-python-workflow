@@ -149,3 +149,26 @@ test("sanitizeAndCompactLog redacts env vars, JSON secrets, PEM keys, JWTs, and 
   assert.match(compact, /\[REDACTED_PRIVATE_KEY\]/u);
   assert.match(compact, /\[REDACTED_JWT\]/u);
 });
+
+test("P1 regression: RunTracer reuses shared SANDCASTLE_TRACE_FILE without overwriting latest-trace.txt", () => {
+  const logsDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-shared-trace-"));
+  const prevEnv = process.env["SANDCASTLE_TRACE_FILE"];
+  try {
+    delete process.env["SANDCASTLE_TRACE_FILE"];
+    const rootTracer = new RunTracer(logsDir, false);
+    rootTracer.recordSpan({ cycle: 1, sliceId: "feat/01", phase: "implement", outcome: "pass", durationMs: 1000 });
+
+    process.env["SANDCASTLE_TRACE_FILE"] = rootTracer.traceFile;
+    const childTracer = new RunTracer(logsDir, false);
+    childTracer.recordSpan({ cycle: 1, sliceId: "feat/01", phase: "merge", outcome: "pass", durationMs: 500 });
+
+    assert.equal(childTracer.traceFile, rootTracer.traceFile);
+    assert.equal(resolveLatestTraceFile(logsDir), rootTracer.traceFile);
+    const spans = loadTraceSpans(rootTracer.traceFile);
+    assert.equal(spans.length, 2);
+  } finally {
+    if (prevEnv === undefined) delete process.env["SANDCASTLE_TRACE_FILE"];
+    else process.env["SANDCASTLE_TRACE_FILE"] = prevEnv;
+    rmSync(logsDir, { recursive: true, force: true });
+  }
+});

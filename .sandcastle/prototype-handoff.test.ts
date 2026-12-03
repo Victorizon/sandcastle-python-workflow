@@ -220,3 +220,38 @@ test("Issue #69: detects Docker WSL2 SessionCaptureError, preserves Explorer log
   });
   assert.equal(realStop.sessionStatus, "stopped_early");
 });
+
+test("P1 regression: prototype handoff normalizes uppercase/dotted ticket branches and preserves multi-commit ranges", () => {
+  const repoDir = initRepo();
+  try {
+    git(["checkout", "-b", "prototype/multi-a"], repoDir);
+    writeFileSync(path.join(repoDir, "step1.py"), "STEP_1 = True\n", "utf8");
+    git(["add", "step1.py"], repoDir);
+    git(["commit", "-m", "PROTOTYPE(A): commit 1"], repoDir);
+    writeFileSync(path.join(repoDir, "step2.py"), "STEP_2 = True\n", "utf8");
+    git(["add", "step2.py"], repoDir);
+    git(["commit", "-m", "PROTOTYPE(A): commit 2"], repoDir);
+    git(["checkout", "main"], repoDir);
+
+    const preview = previewPrototypeHandoff({
+      repoDir,
+      targetTicketId: "FEAT/01.1",
+      sourceBranch: "prototype/multi-a",
+    });
+    assert.equal(preview.targetBranch, "sandcastle/feat/01-1");
+    assert.match(preview.diffStat, /step1\.py/u);
+    assert.match(preview.diffStat, /step2\.py/u);
+
+    const applied = applyPrototypeHandoff({
+      repoDir,
+      targetTicketId: "FEAT/01.1",
+      sourceBranch: "prototype/multi-a",
+    });
+    assert.equal(applied.ok, true);
+    if (!applied.ok) return;
+    assert.equal(git(["show", `${applied.receipt.stagedCandidateSha}:step1.py`], repoDir), "STEP_1 = True");
+    assert.equal(git(["show", `${applied.receipt.stagedCandidateSha}:step2.py`], repoDir), "STEP_2 = True");
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});

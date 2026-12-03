@@ -93,7 +93,7 @@ function slugify(value: string): string {
 }
 
 function defaultTargetBranch(ticketId: string): string {
-  return `sandcastle/${ticketId.replace(/[^a-zA-Z0-9._/-]+/gu, "-")}`;
+  return `sandcastle/${ticketId.toLowerCase().replaceAll(/[^a-z0-9/_-]+/gu, "-")}`;
 }
 
 function makeHandoffKey(ticketId: string, sourceSha: string, integrationBaseSha: string): string {
@@ -147,8 +147,8 @@ export function previewPrototypeHandoff(opts: PrototypeHandoffOptions): Prototyp
   });
   const previousCandidateSha = tryGit(["rev-parse", "--verify", `refs/heads/${targetBranch}^{commit}`], repoDir);
   const diffStat =
-    tryGit(["show", "--stat", "--format=", sourceSha], repoDir) ??
     tryGit(["diff", "--stat", `${integrationBaseSha}..${sourceSha}`], repoDir) ??
+    tryGit(["show", "--stat", "--format=", sourceSha], repoDir) ??
     "(no diff stat)";
 
   return {
@@ -235,12 +235,15 @@ export function applyPrototypeHandoff(opts: PrototypeHandoffOptions): PrototypeH
     git(["update-ref", backupRef, preview.previousCandidateSha], repoDir);
   }
 
-  // 4. Stage selected commit onto integrationBaseSha inside an isolated temporary worktree
+  // 4. Stage selected prototype commit range onto integrationBaseSha inside an isolated temporary worktree
+  const mergeBase = tryGit(["merge-base", preview.integrationBaseSha, preview.sourceSha], repoDir);
+  const cherryPickTarget =
+    mergeBase && mergeBase !== preview.sourceSha ? `${mergeBase}..${preview.sourceSha}` : preview.sourceSha;
   const tempWorktree = mkdtempSync(path.join(os.tmpdir(), "sandcastle-handoff-"));
   try {
     git(["worktree", "add", "--detach", tempWorktree, preview.integrationBaseSha], repoDir);
     try {
-      git(["cherry-pick", "--no-commit", preview.sourceSha], tempWorktree);
+      git(["cherry-pick", "--no-commit", cherryPickTarget], tempWorktree);
     } catch {
       const conflictedOut = tryGit(["diff", "--name-only", "--diff-filter=U"], tempWorktree) ?? "";
       const conflictedFiles = conflictedOut
