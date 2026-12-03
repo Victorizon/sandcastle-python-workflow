@@ -162,7 +162,6 @@ flowchart LR
   n_sandcastle_resilience_ts --> n_scripts_local_tracker_py
   n_sandcastle_review_prompt_md --> n_scripts_adr_miner_py
   n_sandcastle_review_prompt_md --> n_scripts_adversarial_scan_py
-  n_sandcastle_review_prompt_md --> n_scripts_check_py
   n_sandcastle_review_prompt_md --> n_scripts_local_tracker_py
   n_sandcastle_scope_guard_ts -.-> n_state_scratch
   n_sandcastle_slice_container_ts --> n_sandcastle_agent_factory_ts
@@ -292,7 +291,7 @@ flowchart LR
 
 | Component | Referenced / Invoked By (Count) | Connected Callers |
 | --- | ---: | --- |
-| `scripts/check.py` | 21 | `.github/workflows/ci.yml`, `.pre-commit-config.yaml`, `.sandcastle/coach.ts`, `.sandcastle/dashboard.ts`, `.sandcastle/decompose-prompt.md` (+16 more) |
+| `scripts/check.py` | 20 | `.github/workflows/ci.yml`, `.pre-commit-config.yaml`, `.sandcastle/coach.ts`, `.sandcastle/dashboard.ts`, `.sandcastle/decompose-prompt.md` (+15 more) |
 | `scripts/local_tracker.py` | 15 | `.sandcastle/coach.ts`, `.sandcastle/decompose-prompt.md`, `.sandcastle/fix-prompt.md`, `.sandcastle/goal-closeout.ts`, `.sandcastle/implement-prompt.md` (+10 more) |
 | `.sandcastle/resilience.ts` | 11 | `.sandcastle/coach.ts`, `.sandcastle/diagnostics.ts`, `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/pow-verifier.ts` (+6 more) |
 | `.sandcastle/agent-factory.ts` | 8 | `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/pow-verifier.ts`, `.sandcastle/prototype.ts`, `.sandcastle/slice-container.ts` (+3 more) |

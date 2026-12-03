@@ -177,38 +177,39 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
       if (!verifyPassed) continue;
     }
 
-    if (powStatus === "pending") {
-      phase = "pow";
-      lastSummary = "Running Proof-of-Work Verifier";
-      let powRes = await activities.runPowPhase({ ticket, imageName });
-      if (powRes.status === "unavailable") {
-        powRes = await activities.runPowPhase({ ticket, imageName });
-      }
-      powStatus = powRes.status;
-      powEvidence = powRes.evidenceText;
-    }
-
     phase = "review";
     reviewRoundsUsed += 1;
-    lastSummary = `Fresh Adversarial Reviewer round ${reviewRoundsUsed}`;
-    const reviewRes = await activities.runReviewPhase({
-      ticket,
-      imageName,
-      round: reviewRoundsUsed,
-      powEvidence,
-      softDiffWarning,
-    });
-    if (reviewRes.approved && reviewRes.postCheckPassed) {
-      phase = "ready_to_merge";
-      lastSummary = reviewRes.summary;
+    lastSummary = `Parallel Proof-of-Work + Fresh Reviewer (round ${reviewRoundsUsed})`;
+    const runPow = async () => {
+      if (powStatus !== "pending") return null;
+      let res = await activities.runPowPhase({ ticket, imageName });
+      if (res.status === "unavailable") res = await activities.runPowPhase({ ticket, imageName });
+      return res;
+    };
+    const [powRes, reviewRes] = await Promise.all([
+      runPow(),
+      activities.runReviewPhase({
+        ticket, imageName, round: reviewRoundsUsed,
+        powEvidence: powEvidence || "(Running in parallel with Proof-of-Work Verifier.)",
+        softDiffWarning,
+      }),
+    ]);
+    if (powRes) { powStatus = powRes.status; powEvidence = powRes.evidenceText; }
+    const powFindings: FindingRecord[] = powRes?.defectFound
+      ? (powRes.failingEvidence?.length ? powRes.failingEvidence : [powRes.summary]).map((e, i) => ({
+          id: `pow-${reviewRoundsUsed}-${i + 1}`, summary: `[PoW] ${e}`, seenCount: 1,
+        }))
+      : [];
+    if (reviewRes.approved && reviewRes.postCheckPassed && powFindings.length === 0) {
+      phase = "ready_to_merge"; lastSummary = reviewRes.summary;
       return finish("ready_to_merge", reviewRes.summary, candidateSha, []);
     }
 
     const prevFindings = openFindings;
-    openFindings = mergeFindings(openFindings, reviewRes.findings);
+    openFindings = mergeFindings(openFindings, [...reviewRes.findings, ...powFindings]);
     const maxRounds = hasFindingProgress(prevFindings, openFindings) ? 3 : 2;
-    if (reviewRes.diffSizeOnly || reviewRoundsUsed >= maxRounds || budgetRemaining <= 0) {
-      const reason = reviewRes.diffSizeOnly
+    if ((reviewRes.diffSizeOnly && powFindings.length === 0) || reviewRoundsUsed >= maxRounds || budgetRemaining <= 0) {
+      const reason = reviewRes.diffSizeOnly && powFindings.length === 0
         ? `Diff-size-only review stop on ${candidateSha ?? ticket.branch}: ${reviewRes.summary}`
         : `Review limit reached after ${reviewRoundsUsed} round(s): ${openFindings.map((f) => f.summary).join("; ") || reviewRes.summary}`;
       const waitRes = await awaitHumanDecision(reason);
@@ -216,18 +217,16 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
       continue;
     }
 
-    phase = "fix";
-    budgetRemaining -= 1;
-    lastSummary = `Running Fixer for Reviewer round ${reviewRoundsUsed}`;
+    phase = "fix"; budgetRemaining -= 1;
+    lastSummary = `Running Fixer for round ${reviewRoundsUsed}`;
     const fixRes = await activities.runFixPhase({
-      ticket, imageName, source: `Adversarial Reviewer (round ${reviewRoundsUsed})`,
+      ticket, imageName, source: `Adversarial Reviewer / PoW (round ${reviewRoundsUsed})`,
       details: openFindings.map((f) => `- ${f.summary}${f.repro ? ` [repro: ${f.repro}]` : ""}`).join("\n"),
     });
     if (fixRes.decomposed) { phase = "decomposed"; return finish("decomposed", "Auto-split during review Fixer.", null); }
     candidateSha = fixRes.candidateSha ?? candidateSha;
     softDiffWarning = fixRes.softDiffWarning ?? softDiffWarning;
-    verifiedSha = null;
-    powStatus = "pending";
+    verifiedSha = null; powStatus = "pending";
   }
 
   async function awaitHumanDecision(reason: string): Promise<SliceWorkflowResult | null> {

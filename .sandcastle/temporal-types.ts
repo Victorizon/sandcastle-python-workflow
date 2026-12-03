@@ -152,6 +152,8 @@ export interface PowPhaseResult {
   readonly status: "available" | "unavailable";
   readonly summary: string;
   readonly evidenceText: string;
+  readonly defectFound?: boolean;
+  readonly failingEvidence?: readonly string[];
 }
 
 export interface ReviewPhaseResult {

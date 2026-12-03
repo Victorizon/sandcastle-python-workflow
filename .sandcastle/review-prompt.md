@@ -66,8 +66,8 @@ Perform a fresh-context two-axis adversarial code review of branch `{{BRANCH}}` 
   - Direct third-party SDK usage outside `src/app/adapters/` or PII/secret leakage
   - Unhandled exception/crash path on malformed input or missing Hypothesis invariant for new parser/decision rules
   - Material unrequested scope creep touching unrelated modules
-- **Do NOT set `approved: false` for pure style taste or minor Fowler smells:**
-  - Small unambiguous cleanliness improvements: apply directly, run `python scripts/check.py`, and commit `RALPH: Review - {{TICKET_ID}}`.
+- **Strictly read-only (no edits during parallel review) & do NOT set `approved: false` for pure style taste or minor Fowler smells:**
+  - Do **NOT** edit files or commit on `{{BRANCH}}` (Proof-of-Work runs in parallel on the same branch).
   - Minor non-blocking suggestions: keep `approved: true`, set `severity: "minor"`, and note them in `summary`.
 
 # EXECUTION
