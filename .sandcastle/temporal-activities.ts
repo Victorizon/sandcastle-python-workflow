@@ -8,7 +8,7 @@ import { mkdirSync } from "node:fs";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { Context } from "@temporalio/activity";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
-import { RunTracer } from "./diagnostics.js";
+import { RunTracer, projectLogToMemory } from "./diagnostics.js";
 import { DEFAULT_DRIFT_CONFIG, DriftDetectedError, parseGitNumstat } from "./drift-watchdog.js";
 import { mergeAndVerifyBatch as runMergeGate } from "./merge-gate.js";
 import { notifyOperator as dispatchOperatorNotification } from "./notify-operator.js";
@@ -192,30 +192,30 @@ export function createSandcastleActivities(): SandcastleActivities {
 
     async runVerifyPhase({ ticket, imageName }): Promise<VerifyPhaseResult> {
       return withPeriodicHeartbeat(`verify:${ticket.id}`, async () => {
+        const t0 = performance.now();
+        const tracer = new RunTracer(".sandcastle/logs", false);
         await using verifySandbox = await sandcastle.createSandbox({
           sandbox: createDockerSandbox(imageName),
           branch: ticket.branch,
         });
         const guardRes = await verifySandbox.exec("python scripts/test_guard.py --base main");
         if (guardRes.exitCode !== 0) {
+          tracer.recordSpan({ cycle: 1, sliceId: ticket.id, phase: "verify", outcome: "fail", durationMs: performance.now() - t0, detail: "test_guard tamper block" });
           return {
-            passed: false,
-            tamperBlocked: true,
-            candidateSha: getBranchSha(ticket.branch),
+            passed: false, tamperBlocked: true, candidateSha: getBranchSha(ticket.branch),
             failureDetails: guardRes.stdout.slice(-2000),
           };
         }
         const checkRes = await verifySandbox.exec(
           "python scripts/check.py && python scripts/adversarial_scan.py --base main",
         );
+        tracer.recordSpan({
+          cycle: 1, sliceId: ticket.id, phase: "verify", outcome: checkRes.exitCode === 0 ? "pass" : "fail",
+          durationMs: performance.now() - t0, detail: checkRes.exitCode === 0 ? "check.py + adversarial_scan passed" : "check.py/adversarial_scan failed",
+        });
         return {
-          passed: checkRes.exitCode === 0,
-          tamperBlocked: false,
-          candidateSha: getBranchSha(ticket.branch),
-          failureDetails:
-            checkRes.exitCode === 0
-              ? undefined
-              : `${checkRes.stdout}\n${checkRes.stderr}`.trim().slice(-3000),
+          passed: checkRes.exitCode === 0, tamperBlocked: false, candidateSha: getBranchSha(ticket.branch),
+          failureDetails: checkRes.exitCode === 0 ? undefined : `${checkRes.stdout}\n${checkRes.stderr}`.trim().slice(-3000),
         };
       });
     },
@@ -248,6 +248,10 @@ export function createSandcastleActivities(): SandcastleActivities {
 
     async runReviewPhase({ ticket, imageName, round, powEvidence, softDiffWarning }): Promise<ReviewPhaseResult> {
       return withPeriodicHeartbeat(`review:${ticket.id}:r${round}`, async () => {
+        const t0 = performance.now();
+        const tracer = new RunTracer(".sandcastle/logs", false);
+        mkdirSync(".sandcastle/logs", { recursive: true });
+        const reviewLogPath = `.sandcastle/logs/${ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-")}-review-r${round}.log`;
         await using reviewSandbox = await sandcastle.createSandbox({
           sandbox: createDockerSandbox(imageName),
           branch: ticket.branch,
@@ -276,7 +280,9 @@ export function createSandcastleActivities(): SandcastleActivities {
             POW_EVIDENCE: fullEvidence, SPEC_CONTRACT: scopeCtx.specContractPrompt, SCOPE_AUDIT: scopeCtx.scopeAuditPrompt,
           },
           maxIterations: 1,
+          logging: { type: "file", path: reviewLogPath },
         });
+        try { projectLogToMemory(reviewLogPath); } catch { /* non-fatal */ }
         // Reviewer is strictly read-only; check.py + adversarial_scan already passed in runVerifyPhase.
         const verdict = parseVerdict(review.stdout);
         const scopeBySummary = new Map((verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]));
@@ -286,23 +292,19 @@ export function createSandcastleActivities(): SandcastleActivities {
           return { id: normalizeFindingId(issue), summary: issue, seenCount: 1, ...(sf ? { scopeBasis: sf.scopeBasis, reqId: sf.reqId } : {}) };
         });
         const diffSizeOnly = isDiffSizeOnlyVerdict({
-          findings,
-          postCheckPassed: true,
-          measuredRawLines: rawLines,
-          measuredWeightedLines: weightedLines,
-          lineBudget,
+          findings, postCheckPassed: true, measuredRawLines: rawLines, measuredWeightedLines: weightedLines, lineBudget,
         });
         const baseSummary = verdict?.summary ?? "Reviewer returned no structured verdict.";
         const summary = diffSizeOnly
           ? `${baseSummary} (measured: ${rawLines} raw / ${weightedLines} weighted lines across ${diffFiles} file(s) vs limit ${lineBudget})`
           : baseSummary;
-        return {
-          approved: Boolean(verdict?.approved),
-          postCheckPassed: true,
-          summary,
-          findings,
-          diffSizeOnly,
-        };
+        const lastCtx = review.iterations.at(-1)?.contextWindow;
+        tracer.recordSpan({
+          cycle: round, sliceId: ticket.id, phase: "review", outcome: verdict?.approved ? "pass" : "fail",
+          durationMs: performance.now() - t0, detail: summary, logFile: reviewLogPath,
+          contextTokens: lastCtx?.tokens, contextLimit: lastCtx?.limit, diffLines: rawLines,
+        });
+        return { approved: Boolean(verdict?.approved), postCheckPassed: true, summary, findings, diffSizeOnly };
       });
     },
 
@@ -410,9 +412,16 @@ export function createSandcastleActivities(): SandcastleActivities {
     },
 
     async runStrategistTriage(params) {
-      return withPeriodicHeartbeat(`strategist:${params.ticket.id}`, () =>
-        runStrategistTriageActivity(params),
-      );
+      return withPeriodicHeartbeat(`strategist:${params.ticket.id}`, async () => {
+        const t0 = performance.now();
+        const res = await runStrategistTriageActivity(params);
+        new RunTracer(".sandcastle/logs", false).recordSpan({
+          cycle: 1, sliceId: params.ticket.id, phase: "strategist",
+          outcome: res.classification === "strategic" ? "escalated" : "pass",
+          durationMs: performance.now() - t0, detail: `${res.classification}: ${res.recommendedAction}`,
+        });
+        return res;
+      });
     },
 
     async notifyOperator(params) {
