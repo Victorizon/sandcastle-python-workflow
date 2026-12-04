@@ -70,7 +70,8 @@ export function createDockerSandbox(
     }
   }
 
-  // Expose sanitized, redacted log memory read-only inside containers when present on host.
+  // Mount sanitized log memory OUTSIDE /home/agent/workspace so Docker never creates
+  // root-owned mountpoint directories inside host git worktrees on Linux/WSL2.
   const repoRoot =
     path.basename(process.cwd()) === ".sandcastle"
       ? path.resolve(process.cwd(), "..")
@@ -79,7 +80,7 @@ export function createDockerSandbox(
   if (existsSync(memoryDir)) {
     mounts.push({
       hostPath: memoryDir,
-      sandboxPath: "/home/agent/workspace/.sandcastle/logs/memory",
+      sandboxPath: "/tmp/sandcastle-memory",
       readonly: true,
     });
   }

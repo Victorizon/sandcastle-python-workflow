@@ -90,7 +90,6 @@ flowchart LR
   n_pre_commit_config_yaml --> n_scripts_check_py
   n_pre_commit_config_yaml --> n_scripts_ratchet_py
   n_pre_commit_config_yaml --> n_scripts_venv_run_py
-  n_sandcastle_agent_factory_ts -.-> n_state_sandcastle_logs
   n_sandcastle_coach_ts --> n_sandcastle_resilience_ts
   n_sandcastle_coach_ts --> n_sandcastle_scope_guard_ts
   n_sandcastle_coach_ts --> n_scripts_adr_miner_py
@@ -112,7 +111,6 @@ flowchart LR
   n_sandcastle_drift_watchdog_ts -.-> n_state_scratch
   n_sandcastle_fix_prompt_md --> n_scripts_check_py
   n_sandcastle_fix_prompt_md --> n_scripts_local_tracker_py
-  n_sandcastle_fix_prompt_md -.-> n_state_sandcastle_logs
   n_sandcastle_goal_closeout_ts --> n_sandcastle_agent_factory_ts
   n_sandcastle_goal_closeout_ts --> n_sandcastle_diagnostics_ts
   n_sandcastle_goal_closeout_ts --> n_sandcastle_goal_closeout_prompt_md
