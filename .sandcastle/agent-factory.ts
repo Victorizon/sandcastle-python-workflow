@@ -6,7 +6,7 @@
  * (uses `CLAUDE_CODE_OAUTH_TOKEN` in `.sandcastle/.env` or mounts `~/.claude/.credentials.json`).
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import * as sandcastle from "@ai-hero/sandcastle";
@@ -82,6 +82,20 @@ export function createDockerSandbox(
       sandboxPath: "/home/agent/workspace/.sandcastle/logs/memory",
       readonly: true,
     });
+  }
+
+  // Persistent host cache for Ruff + Hypothesis across containers (never shared for SQLite testmon)
+  const cacheDir = path.join(repoRoot, ".sandcastle", ".cache");
+  try {
+    mkdirSync(path.join(cacheDir, "ruff"), { recursive: true });
+    mkdirSync(path.join(cacheDir, "hypothesis"), { recursive: true });
+    mounts.push({
+      hostPath: cacheDir,
+      sandboxPath: "/tmp/sandcastle-cache",
+      readonly: false,
+    });
+  } catch {
+    // Non-fatal if host cache directory cannot be created
   }
 
   return docker({
