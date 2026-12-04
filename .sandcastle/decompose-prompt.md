@@ -30,24 +30,4 @@ Do NOT edit any files or run commands. Read the ticket below and emit ONLY the `
 
 # OUTPUT
 
-Return ONLY a JSON object inside `<split>` tags matching:
-
-<split>
-{
-  "reason": "{{DRIFT_REASON}}",
-  "subtickets": [
-    {
-      "title": "Short imperative slice 1 title",
-      "what_to_build": "End-to-end verifiable behavior for slice 1",
-      "acceptance_criteria": ["Criterion 1", "python scripts/check.py passes"],
-      "blocked_by_indexes": []
-    },
-    {
-      "title": "Short imperative slice 2 title",
-      "what_to_build": "End-to-end verifiable behavior for slice 2",
-      "acceptance_criteria": ["Criterion 1", "python scripts/check.py passes"],
-      "blocked_by_indexes": [0]
-    }
-  ]
-}
-</split>
+Return ONLY a JSON object inside `<split>` tags matching the required schema (reason + 2–3 subtickets with title, what_to_build, acceptance_criteria, blocked_by_indexes, optional req_ids & scope_expansion).

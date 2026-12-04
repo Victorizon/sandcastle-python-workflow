@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createAgent, createDockerSandbox, resolveAgentKind } from "./agent-factory.js";
-import { DeliveryReportSchema, renderDeliveryReportMarkdown } from "./goal-closeout.js";
+import { DeliveryReportSchema, renderDeliveryReportMarkdown, verifyCommentOnlyDiff } from "./goal-closeout.js";
 import {
   buildJiraMarkup,
   renderPmHtmlReport,
@@ -18,6 +19,8 @@ import {
   computeDeterministicScore,
   renderPrototypeReport,
 } from "./prototype.js";
+import { resolvePythonBin } from "./resilience.js";
+import { SplitPlanSchema } from "./slice-container.js";
 
 test("prototype deterministic scorer rewards passing gates, high mutation score, and brevity", () => {
   const conciseWinner = computeDeterministicScore({
@@ -202,4 +205,46 @@ test("goal-closeout renders plain-English PM delivery report with key decisions 
   assert.match(md, /Fail closed on ambiguous date formats/u);
   assert.match(md, /Decision Comments Pass:\*\* Applied & verified/u);
   assert.match(md, /Active wall time: 19\.4 h/u);
+});
+
+test("mechanical guards: verifyCommentOnlyDiff accepts comment-only edits, rejects AST edits, and SplitPlanSchema rejects forward/self deps", () => {
+  const repoDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-ast-guard-"));
+  const pythonBin = resolvePythonBin();
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@example.test"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.name", "Test Bot"], { cwd: repoDir, stdio: "pipe" });
+    writeFileSync(path.join(repoDir, "calc.py"), "def add(a: int, b: int) -> int:\n    return a + b\n", "utf8");
+    execFileSync("git", ["add", "calc.py"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
+    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    // Comment-only edit -> PASS
+    writeFileSync(
+      path.join(repoDir, "calc.py"),
+      "# Decision: keep pure addition for deterministic replay\ndef add(a: int, b: int) -> int:\n    return a + b\n",
+      "utf8",
+    );
+    execFileSync("git", ["add", "calc.py"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "docs: add comment"], { cwd: repoDir, stdio: "pipe" });
+    assert.equal(verifyCommentOnlyDiff(baseSha, pythonBin, repoDir).ok, true);
+
+    // Executable AST change -> FAIL
+    writeFileSync(path.join(repoDir, "calc.py"), "def add(a: int, b: int) -> int:\n    return a + b + 1\n", "utf8");
+    execFileSync("git", ["add", "calc.py"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "oops: logic change"], { cwd: repoDir, stdio: "pipe" });
+    assert.equal(verifyCommentOnlyDiff(baseSha, pythonBin, repoDir).ok, false);
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+
+  // SplitPlanSchema must reject forward/self blocked_by_indexes
+  const invalidSplit = SplitPlanSchema.safeParse({
+    reason: "too large",
+    subtickets: [
+      { title: "Slice 1", what_to_build: "A", acceptance_criteria: ["ok"], blocked_by_indexes: [1] },
+      { title: "Slice 2", what_to_build: "B", acceptance_criteria: ["ok"], blocked_by_indexes: [] },
+    ],
+  });
+  assert.equal(invalidSplit.success, false);
 });

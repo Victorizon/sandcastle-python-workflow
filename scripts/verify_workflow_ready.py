@@ -244,7 +244,6 @@ def check_layer_5(skip_runtime: bool) -> tuple[bool, str]:
             ".sandcastle/pow-verifier.test.ts",
             ".sandcastle/pow-slice-prompt.md",
             ".sandcastle/pow-merge-prompt.md",
-            "docs/WORKFLOW_DIAGRAMS.md",
             ".sandcastle/drift-watchdog.ts",
             ".sandcastle/drift-watchdog.test.ts",
             ".sandcastle/dashboard.ts",

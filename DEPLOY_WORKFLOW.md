@@ -59,7 +59,7 @@ code .
 >
 > **Next in VS Code (Codex):**
 > - Optional legacy onboarding: `.venv/bin/python scripts/adr_miner.py mine` → run **`$grill-me`** over `docs/adr/drafts/*.md` → approve real ADRs (`python scripts/adr_miner.py approve <draft>`).
-> - Daily shipping loop (skip Step 5's template-only smoke ticket): `$grill-me` → `$to-spec` → `$to-tickets` → commit tickets → `npm --prefix .sandcastle run factory`.
+> - Daily shipping loop (skip Step 5's template-only smoke ticket): `$grill-me` → `$to-spec` → `$to-tickets` → commit tickets → `npm --prefix .sandcastle run start -- --goal <slug>`.
 
 ---
 

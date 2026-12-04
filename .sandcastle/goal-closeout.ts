@@ -114,6 +114,46 @@ export interface GoalCloseoutResult {
   readonly htmlReportPath: string | null;
 }
 
+/**
+ * Mechanically verifies that a commit range (`baseSha..HEAD`) contains ZERO executable
+ * Python AST changes (comments/whitespace only). Returns `{ ok: false }` if any `.py`
+ * file changed AST or if any non-`.py` file was modified.
+ */
+export function verifyCommentOnlyDiff(
+  baseSha: string,
+  pythonBin: string,
+  cwd = process.cwd(),
+): { readonly ok: boolean; readonly detail: string } {
+  const changed = execFileSync("git", ["diff", "--name-only", `${baseSha}..HEAD`], {
+    cwd,
+    encoding: "utf8",
+  })
+    .split(/\r?\n/u)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (changed.length === 0) return { ok: true, detail: "no changes" };
+  const nonPy = changed.filter((f) => !f.endsWith(".py"));
+  if (nonPy.length > 0) {
+    return { ok: false, detail: `non-Python file(s) modified: ${nonPy.join(", ")}` };
+  }
+  const pyScript = [
+    "import ast, subprocess, sys",
+    "base = sys.argv[1]",
+    "for rel in sys.argv[2:]:",
+    "    before = subprocess.check_output(['git', 'show', f'{base}:{rel}'], text=True)",
+    "    after = open(rel, encoding='utf-8').read()",
+    "    if ast.dump(ast.parse(before), include_attributes=False) != ast.dump(ast.parse(after), include_attributes=False):",
+    "        print(f'AST changed in {rel}')",
+    "        sys.exit(1)",
+  ].join("\n");
+  try {
+    execFileSync(pythonBin, ["-c", pyScript, baseSha, ...changed], { cwd, encoding: "utf8" });
+    return { ok: true, detail: `${changed.length} Python file(s) verified comment-only via AST` };
+  } catch (err) {
+    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export async function runGoalCloseout(params: {
   readonly goalId: string;
   readonly baseRef?: string;
@@ -144,6 +184,10 @@ export async function runGoalCloseout(params: {
       execFileSync(pythonBin, ["scripts/check.py"], { stdio: "inherit" });
       if (preCommentSha) {
         execFileSync(pythonBin, ["scripts/test_guard.py", "--base", preCommentSha], { stdio: "inherit" });
+        const astCheck = verifyCommentOnlyDiff(preCommentSha, pythonBin);
+        if (!astCheck.ok) {
+          throw new Error(`Comment-only AST guard failed: ${astCheck.detail}`);
+        }
       }
       commentsApplied = true;
     } catch (err) {

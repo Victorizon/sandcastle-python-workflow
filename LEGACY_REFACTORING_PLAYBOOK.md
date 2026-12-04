@@ -55,5 +55,5 @@ Now add the requested parsing improvements + new edge-case fixtures to the clean
 | Enforcement Layer | How to Enable | What It Stops |
 | :--- | :--- | :--- |
 | **Local Git Hooks** | `pre-commit install --hook-type pre-commit --hook-type pre-push` | Blocks direct `src/` commits on `main`, blocks unformatted/ratchet-breaking commits, and runs full 6-gate `scripts/check.py` before every push. |
-| **Sandcastle Outer Loop** | `npm --prefix .sandcastle run factory` | Mounts `.git/hooks` & `.git/config` read-only; runs `test_guard.py` + `check.py` from host; caps retries & review rounds; escalates tampering to `ready-for-human`. |
+| **Sandcastle Outer Loop** | `npm --prefix .sandcastle run start -- --goal <slug>` | Runs isolated Docker containers under Temporal supervision; runs `test_guard.py` + `check.py`; caps retries & review rounds; escalates tampering to `ready-for-human`. |
 | **GitHub Branch Protection** *(Truly Unskippable)* | Repo Settings → Rules / Branch Protection on `main` → Require PR + Require status check `CI / verify` + **Do not allow bypassing (including admins)** | Server-side lock: neither an AI agent nor a human under deadline pressure can merge code that skipped tests, tampered with fixtures, dropped coverage, or failed mutation checks. |
