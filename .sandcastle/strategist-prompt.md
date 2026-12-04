@@ -38,4 +38,21 @@ A slice needs triage for ticket `{{TICKET_ID}}` (`{{TICKET_TITLE}}`) on branch `
 
 # OUTPUT
 
-Output strictly valid JSON inside `<strategy>` tags matching the required schema, then output `<promise>COMPLETE</promise>`.
+Output strictly valid JSON inside `<strategy>` tags matching this schema, then output `<promise>COMPLETE</promise>`:
+
+<strategy>
+{
+  "classification": "tactical" | "strategic",
+  "mode": "autonomous_safe" | "creative_requires_approval",
+  "recommendedAction": "retry_with_repro" | "split" | "approve_diff_exception" | "approve_as_is" | "custom_proposal",
+  "rationale": "Plain-English summary of why",
+  "reproOrHint": "",
+  "creativeSteps": ["Concrete next step"],
+  "narrative": {
+    "mainGoal": "Goal from feature spec",
+    "journeyProgress": "What shipped and what waits",
+    "plainEnglishProblem": "What happened in plain English",
+    "options": [{"label": "Option A (Recommended)", "tradeOff": "Trade-off", "signalAction": "approve_diff_exception"}]
+  }
+}
+</strategy>

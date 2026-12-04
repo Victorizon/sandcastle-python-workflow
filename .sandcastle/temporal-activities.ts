@@ -290,10 +290,10 @@ export function createSandcastleActivities(): SandcastleActivities {
           logging: { type: "file", path: reviewLogPath },
         });
         try { projectLogToMemory(reviewLogPath); } catch { /* non-fatal */ }
-        // Mechanically enforce read-only review: reject if Reviewer modified worktree or HEAD
+        // Mechanically enforce read-only review on tracked files & HEAD (ignoring untracked pytest/cache artifacts)
         const postHead = (await reviewSandbox.exec("git rev-parse HEAD")).stdout.trim();
-        const postDirty = (await reviewSandbox.exec("git status --porcelain")).stdout.trim();
-        const readOnlyIntact = postHead === preHead && postDirty.length === 0;
+        const postTrackedDirty = (await reviewSandbox.exec("git status --porcelain --untracked-files=no")).stdout.trim();
+        const readOnlyIntact = postHead === preHead && postTrackedDirty.length === 0;
         const verdict = parseVerdict(review.stdout);
         const scopeBySummary = new Map((verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]));
         const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => {
