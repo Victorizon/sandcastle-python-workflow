@@ -114,6 +114,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     phase = "split";
     const splitRes = await activities.runSplitPhase({ ticket, imageName, reason: `Pre-flight sizing gate: ${gitState.oversizedReasons.join("; ")}` });
     if (splitRes.decomposed) { phase = "decomposed"; return finish("decomposed", splitRes.summary, null); }
+    phase = "paused_for_human"; return finish("needs_human", splitRes.summary, null);
   }
 
   // 2. Builder phase (skipped when a valid candidate commit already exists on the branch).

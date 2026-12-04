@@ -52,7 +52,9 @@ export function assessTicketSizeRisk(
   const maxFileRefs = limits.maxFileRefs ?? 4;
   const maxLines = limits.maxLines ?? 120;
 
-  const lines = ticketMarkdown.split(/\r?\n/u);
+  // Strip any parent spec appended by `local_tracker.py view` so sibling-slice paths don't inflate ticket size.
+  const ticketOnly = ticketMarkdown.split(/\r?\n(?:===\s*PARENT SPEC|---\s*\r?\n#\s*Feature Spec)/iu)[0] ?? ticketMarkdown;
+  const lines = ticketOnly.split(/\r?\n/u);
   const nonEmptyLines = lines.filter((l) => l.trim().length > 0).length;
 
   let inCriteria = false;
@@ -72,11 +74,19 @@ export function assessTicketSizeRisk(
     }
   }
 
-  const fileMatches = ticketMarkdown.match(
+  const fileMatches = ticketOnly.match(
     /\b(?:[a-zA-Z0-9_.-]+\/)+[a-zA-Z0-9_.-]+\.(?:py|ts|tsx|js|ipynb|yml|yaml|json)\b/gu,
   );
+  const ignoredHarness = new Set([
+    "scripts/check.py",
+    "scripts/local_tracker.py",
+    "scripts/test_guard.py",
+    "scripts/adversarial_scan.py",
+  ]);
   const distinctFiles = new Set(
-    (fileMatches ?? []).filter((f) => !f.startsWith(".scratch/") && !f.startsWith("docs/")),
+    (fileMatches ?? []).filter(
+      (f) => !f.startsWith(".scratch/") && !f.startsWith("docs/") && !ignoredHarness.has(f),
+    ),
   );
   const fileRefCount = distinctFiles.size;
 
