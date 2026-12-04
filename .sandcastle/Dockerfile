@@ -1,12 +1,14 @@
 FROM node:22-bookworm
 
-# System + Python dependencies + fast code-search binaries (rg, fd)
+# System + Python dependencies + fast code-search & inspection binaries (rg, fd, tree, sqlite3)
 RUN apt-get update && apt-get install -y \
   git \
   curl \
   jq \
   ripgrep \
   fd-find \
+  tree \
+  sqlite3 \
   python3 \
   python3-venv \
   python3-pip \
@@ -21,8 +23,9 @@ RUN curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg \
   && apt-get update && apt-get install -y gh \
   && rm -rf /var/lib/apt/lists/*
 
-# Install Codex CLI, Claude Code CLI, and ast-grep (structural AST search/refactor) globally
-RUN npm install -g @openai/codex @anthropic-ai/claude-code @ast-grep/cli
+# Install Codex CLI, Claude Code CLI, ast-grep, and native Node pyright globally
+# (Pre-baking pyright via npm eliminates the 15-25s runtime download pyright-python triggers per container)
+RUN npm install -g @openai/codex @anthropic-ai/claude-code @ast-grep/cli pyright
 
 # Install fast adversarial security & SAST binaries (gitleaks + opengrep)
 RUN curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
@@ -31,29 +34,24 @@ RUN curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gi
      -o /usr/local/bin/opengrep \
   && chmod +x /usr/local/bin/gitleaks /usr/local/bin/opengrep
 
-# Pre-bake Python dev toolchain into /opt/venv so containers start in <1s without per-run pip installs
+# Pre-bake Python dev toolchain + repo requirements*.txt via uv, pre-compile bytecode before locking read-only
+COPY requirements*.txt /tmp/repo-deps/
 RUN python3 -m venv /opt/venv \
-  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip \
-  && /opt/venv/bin/pip install --no-cache-dir \
-       "ruff>=0.9.0" \
-       "pyright>=1.1.390" \
-       "pytest>=8.3.0" \
-       "pytest-cov>=6.0.0" \
-       "pytest-testmon>=2.1" \
-       "pytest-xdist>=3.6" \
-       "diff-cover>=9.2" \
-       "hypothesis>=6.120.0" \
-       "crosshair-tool>=0.0.80" \
-       "hypothesis-crosshair>=0.0.21" \
-       "import-linter>=2.1" \
-       "vulture>=2.14"
+  && /opt/venv/bin/pip install --no-cache-dir --upgrade pip uv \
+  && for f in /tmp/repo-deps/requirements*.txt; do \
+       [ -f "$f" ] && /opt/venv/bin/uv pip install --python /opt/venv/bin/python -r "$f"; \
+     done \
+  && rm -rf /tmp/repo-deps /opt/venv/bin/pyright* \
+  && /opt/venv/bin/python -m compileall -q /opt/venv
 
 ENV PATH="/opt/venv/bin:$PATH"
 ENV PYTHONPATH="/home/agent/workspace/src"
-ENV MUTATION_WORKERS="2"
+ENV MUTATION_WORKERS="4"
+ENV RUFF_CACHE_DIR="/tmp/sandcastle-cache/ruff"
+ENV HYPOTHESIS_STORAGE_DIRECTORY="/tmp/sandcastle-cache/hypothesis"
 
-# Ensure both login shells (`bash -lc`) and non-login shells find /opt/venv tools
-RUN for bin in python python3 pip ruff pyright pytest lint-imports vulture diff-cover crosshair; do \
+# Ensure both login shells (`bash -lc`) and non-login shells find /opt/venv tools (pyright uses global Node binary)
+RUN for bin in python python3 pip uv ruff pytest lint-imports vulture diff-cover crosshair; do \
       ln -sf "/opt/venv/bin/$bin" "/usr/local/bin/$bin"; \
     done \
   && echo 'export PATH="/opt/venv/bin:$PATH"' > /etc/profile.d/opt-venv.sh

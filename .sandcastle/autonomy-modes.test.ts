@@ -248,3 +248,14 @@ test("mechanical guards: verifyCommentOnlyDiff accepts comment-only edits, rejec
   });
   assert.equal(invalidSplit.success, false);
 });
+
+test("Docker pre-bake & host cache: Dockerfile uses global npm pyright, compileall, MUTATION_WORKERS=4, and persistent Ruff/Hypothesis cache", () => {
+  const dockerfilePath = path.resolve(import.meta.dirname, "Dockerfile");
+  const dockerfile = readFileSync(dockerfilePath, "utf8");
+  assert.match(dockerfile, /npm install -g .*pyright/u);
+  assert.match(dockerfile, /rm -rf \/tmp\/repo-deps \/opt\/venv\/bin\/pyright\*/u);
+  assert.match(dockerfile, /compileall -q \/opt\/venv/u);
+  assert.match(dockerfile, /ENV MUTATION_WORKERS="4"/u);
+  assert.match(dockerfile, /ENV RUFF_CACHE_DIR="\/tmp\/sandcastle-cache\/ruff"/u);
+  assert.match(dockerfile, /ENV HYPOTHESIS_STORAGE_DIRECTORY="\/tmp\/sandcastle-cache\/hypothesis"/u);
+});
