@@ -137,7 +137,12 @@ test("assessTicketSizeRisk passes right-sized slices and flags oversized tickets
   const ok = assessTicketSizeRisk(rightSized);
   assert.equal(ok.oversized, false);
   assert.equal(ok.criteriaCount, 3);
-  assert.equal(ok.fileRefCount, 3);
+  assert.equal(ok.fileRefCount, 2);
+
+  // Appended parent spec from `local_tracker.py view` must not inflate ticket file count
+  const withParentSpec = `${rightSized}\n=== PARENT SPEC ===\n- src/other1.py\n- src/other2.py\n- src/other3.py\n`;
+  assert.equal(assessTicketSizeRisk(withParentSpec).oversized, false);
+  assert.equal(assessTicketSizeRisk(withParentSpec).fileRefCount, 2);
 
   const bloated = [
     "# Rewrite entire platform",

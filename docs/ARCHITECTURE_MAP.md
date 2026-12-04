@@ -146,6 +146,10 @@ flowchart LR
   n_sandcastle_pow_verifier_ts --> n_sandcastle_pow_merge_prompt_md
   n_sandcastle_pow_verifier_ts --> n_sandcastle_pow_slice_prompt_md
   n_sandcastle_pow_verifier_ts --> n_sandcastle_resilience_ts
+  n_sandcastle_preflight_ts --> n_scripts_adversarial_scan_py
+  n_sandcastle_preflight_ts --> n_scripts_check_py
+  n_sandcastle_preflight_ts --> n_scripts_local_tracker_py
+  n_sandcastle_preflight_ts --> n_scripts_test_guard_py
   n_sandcastle_preflight_ts -.-> n_state_sandcastle_logs
   n_sandcastle_preflight_ts -.-> n_state_scratch
   n_sandcastle_prototype_handoff_ts -.-> n_state_sandcastle_logs
@@ -303,13 +307,13 @@ flowchart LR
 
 | Component | Referenced / Invoked By (Count) | Connected Callers |
 | --- | ---: | --- |
-| `scripts/check.py` | 20 | `.github/workflows/ci.yml`, `.pre-commit-config.yaml`, `.sandcastle/coach.ts`, `.sandcastle/dashboard.ts`, `.sandcastle/fix-prompt.md` (+15 more) |
-| `scripts/local_tracker.py` | 16 | `.sandcastle/coach.ts`, `.sandcastle/decompose-prompt.md`, `.sandcastle/fix-prompt.md`, `.sandcastle/goal-closeout.ts`, `.sandcastle/implement-prompt.md` (+11 more) |
+| `scripts/check.py` | 21 | `.github/workflows/ci.yml`, `.pre-commit-config.yaml`, `.sandcastle/coach.ts`, `.sandcastle/dashboard.ts`, `.sandcastle/fix-prompt.md` (+16 more) |
+| `scripts/local_tracker.py` | 17 | `.sandcastle/coach.ts`, `.sandcastle/decompose-prompt.md`, `.sandcastle/fix-prompt.md`, `.sandcastle/goal-closeout.ts`, `.sandcastle/implement-prompt.md` (+12 more) |
 | `.sandcastle/resilience.ts` | 11 | `.sandcastle/coach.ts`, `.sandcastle/diagnostics.ts`, `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/pow-verifier.ts` (+6 more) |
-| `scripts/adversarial_scan.py` | 9 | `.github/workflows/ci.yml`, `.sandcastle/coach.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/review-prompt.md`, `.sandcastle/scope-guard.ts` (+4 more) |
+| `scripts/adversarial_scan.py` | 10 | `.github/workflows/ci.yml`, `.sandcastle/coach.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/preflight.ts`, `.sandcastle/review-prompt.md` (+5 more) |
+| `scripts/test_guard.py` | 9 | `.github/workflows/ratchet-shrink.yml`, `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/preflight.ts`, `.sandcastle/scope-guard.ts` (+4 more) |
 | `.sandcastle/agent-factory.ts` | 8 | `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/pow-verifier.ts`, `.sandcastle/prototype.ts`, `.sandcastle/slice-container.ts` (+3 more) |
 | `scripts/ratchet.py` | 8 | `.github/workflows/ratchet-shrink.yml`, `.pre-commit-config.yaml`, `.sandcastle/coach.ts`, `scripts/check.py`, `scripts/setup.py` (+3 more) |
-| `scripts/test_guard.py` | 8 | `.github/workflows/ratchet-shrink.yml`, `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/scope-guard.ts`, `.sandcastle/temporal-activities.ts` (+3 more) |
 | `.sandcastle/diagnostics.ts` | 6 | `.sandcastle/goal-closeout.ts`, `.sandcastle/pow-verifier.ts`, `.sandcastle/slice-container.ts`, `.sandcastle/telemetry-trends.ts`, `.sandcastle/temporal-activities.ts` (+1 more) |
 | `.sandcastle/preflight.ts` | 6 | `.sandcastle/goal-closeout.ts`, `.sandcastle/merge-gate.ts`, `.sandcastle/prototype.ts`, `.sandcastle/slice-container.ts`, `.sandcastle/temporal-activities.ts` (+1 more) |
 | `.sandcastle/temporal-types.ts` | 6 | `.sandcastle/temporal-activities.ts`, `.sandcastle/temporal-cli.ts`, `.sandcastle/temporal-run.ts`, `.sandcastle/temporal-strategist.ts`, `.sandcastle/temporal-worker.ts` (+1 more) |

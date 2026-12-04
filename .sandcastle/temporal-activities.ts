@@ -79,10 +79,16 @@ function makeRuntimeContext(imageName: string, pythonBin: string): SliceRuntimeC
 function getBranchSha(branch: string): string | null {
   try {
     const count = Number(
-      execFileSync("git", ["rev-list", "--count", `HEAD..${branch}`], { encoding: "utf8" }).trim(),
+      execFileSync("git", ["rev-list", "--count", `HEAD..${branch}`], {
+        encoding: "utf8",
+        stdio: ["pipe", "pipe", "pipe"],
+      }).trim(),
     );
     if (count <= 0) return null;
-    const sha = execFileSync("git", ["rev-parse", "--short", branch], { encoding: "utf8" }).trim();
+    const sha = execFileSync("git", ["rev-parse", "--short", branch], {
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    }).trim();
     return sha || null;
   } catch {
     return null;
