@@ -224,7 +224,7 @@ export async function runGoalCloseout(params: {
             TRACKER_SUMMARY: trackerSummary.slice(0, 4000),
             ACCOUNTING_SUMMARY: accountingText.slice(0, 3000) || "(no trace spans recorded)",
           },
-          output: Output.object({ tag: "delivery_report", schema: DeliveryReportSchema, maxRetries: 2 }),
+          output: Output.object({ tag: "delivery_report", schema: DeliveryReportSchema, maxRetries: 0 }),
         }),
       { label: `PM Delivery Report (${params.goalId})` },
     );

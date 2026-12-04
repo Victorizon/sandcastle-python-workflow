@@ -377,7 +377,7 @@ async function runPrototype(): Promise<void> {
         output: Output.object({
           tag: "judgement",
           schema: PrototypeJudgementSchema,
-          maxRetries: 2,
+          maxRetries: 0,
         }),
       }),
     { label: `[P] ${displayLabel} Judge` },

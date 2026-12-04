@@ -270,7 +270,7 @@ export async function runStrategistTriageActivity(params: {
         FEATURE_SPEC: readFeatureSpecSnippet(ticket.id),
       },
       maxIterations: 1,
-      output: Output.object({ tag: "strategy", schema: StrategistSchema, maxRetries: 1 }),
+      output: Output.object({ tag: "strategy", schema: StrategistSchema, maxRetries: 0 }),
     });
     proposal = enforceStrategistSafety(run.output, budgetRemaining, detLock, ticket.splitDepth);
   } catch (err) {

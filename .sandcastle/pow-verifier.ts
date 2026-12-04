@@ -73,7 +73,7 @@ export async function runSliceProofOfWork(params: {
             BRANCH: params.ticket.branch,
           },
           maxIterations: 1,
-          output: Output.object({ tag: "pow-verdict", schema: PowVerdictSchema, maxRetries: 2 }),
+          output: Output.object({ tag: "pow-verdict", schema: PowVerdictSchema, maxRetries: 0 }),
         }),
       { label: `PoW Verifier ${params.ticket.id}` },
     );
@@ -124,7 +124,7 @@ export async function runMergeProofOfWork(params: {
             TICKETS: params.tickets.map((t) => `- ${t.id}: ${t.title}`).join("\n"),
           },
           maxIterations: 1,
-          output: Output.object({ tag: "pow-verdict", schema: PowVerdictSchema, maxRetries: 2 }),
+          output: Output.object({ tag: "pow-verdict", schema: PowVerdictSchema, maxRetries: 0 }),
         }),
       { label: `Cross-Slice PoW cycle ${params.cycle}` },
     );
