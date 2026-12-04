@@ -201,7 +201,7 @@ export async function handleDriftRemediation(
             DRIFT_REASON: drift.message,
             PARTIAL_DIFF_STAT: partialDiffStat || "(no committed diff yet)",
           },
-          output: Output.object({ tag: "split", schema: SplitPlanSchema, maxRetries: 2 }),
+          output: Output.object({ tag: "split", schema: SplitPlanSchema, maxRetries: 0 }),
         }),
       { label: `Splitter ${ticket.id}` },
     );

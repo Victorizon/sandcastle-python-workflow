@@ -862,9 +862,10 @@ test("Parallel PoW + Independent Reviewer run concurrently and PoW defects block
         }
         return { status: "available", summary: "All probes verified", evidenceText: "ok", defectFound: false };
       },
-      runReviewPhase: async () => {
+      runReviewPhase: async ({ powEvidence }) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
+        if (powRound === 1) assert.match(powEvidence, /PoW failed on empty payload/u);
         await new Promise((r) => setTimeout(r, 80));
         inFlight -= 1;
         return {
@@ -898,7 +899,7 @@ test("Parallel PoW + Independent Reviewer run concurrently and PoW defects block
       }),
     );
 
-    assert.equal(maxInFlight, 2, "PoW and Reviewer MUST execute concurrently");
+    assert.equal(maxInFlight, 1, "PoW and Reviewer MUST execute sequentially to avoid shared worktree collisions");
     assert.equal(fixCalls, 1, "PoW defect MUST block merge and trigger Fixer even when Reviewer approved");
     assert.equal(result.outcome, "ready_to_merge");
     assert.equal(result.candidateSha, "cand-v2");

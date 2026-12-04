@@ -23,6 +23,7 @@ import {
   type GoalStateSnapshot,
   type GoalWorkflowInput,
   type HumanDecision,
+  type PowPhaseResult,
   type SandcastleActivities,
   type SlicePhase,
   type SlicePhaseEvent,
@@ -180,22 +181,22 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
 
     phase = "review";
     reviewRoundsUsed += 1;
-    lastSummary = `Parallel Proof-of-Work + Fresh Reviewer (round ${reviewRoundsUsed})`;
-    const runPow = async () => {
-      if (powStatus !== "pending") return null;
-      let res = await activities.runPowPhase({ ticket, imageName });
-      if (res.status === "unavailable") res = await activities.runPowPhase({ ticket, imageName });
-      return res;
-    };
-    const [powRes, reviewRes] = await Promise.all([
-      runPow(),
-      activities.runReviewPhase({
-        ticket, imageName, round: reviewRoundsUsed,
-        powEvidence: powEvidence || "(Running in parallel with Proof-of-Work Verifier.)",
-        softDiffWarning,
-      }),
-    ]);
-    if (powRes) { powStatus = powRes.status; powEvidence = powRes.evidenceText; }
+    // Run PoW before Reviewer sequentially on the slice branch so containers never collide on
+    // the same host worktree and Reviewer receives real PoW evidence on round 1.
+    let powRes: PowPhaseResult | null = null;
+    if (powStatus === "pending") {
+      lastSummary = `Proof-of-Work Verifier (round ${reviewRoundsUsed})`;
+      powRes = await activities.runPowPhase({ ticket, imageName });
+      if (powRes.status === "unavailable") powRes = await activities.runPowPhase({ ticket, imageName });
+      powStatus = powRes.status;
+      powEvidence = powRes.evidenceText;
+    }
+    lastSummary = `Fresh Reviewer (round ${reviewRoundsUsed})`;
+    const reviewRes = await activities.runReviewPhase({
+      ticket, imageName, round: reviewRoundsUsed,
+      powEvidence: powEvidence || "(Proof-of-Work unavailable.)",
+      softDiffWarning,
+    });
     const powFindings: FindingRecord[] = powRes?.defectFound
       ? (powRes.failingEvidence?.length ? powRes.failingEvidence : [powRes.summary]).map((e, i) => ({
           id: `pow-${reviewRoundsUsed}-${i + 1}`, summary: `[PoW] ${e}`, seenCount: 1,
