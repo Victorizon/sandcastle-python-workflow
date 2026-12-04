@@ -45,7 +45,7 @@ Write an extensive, crystal-clear delivery report explaining what was built, why
   "executiveSummary": "2-4 sentence PM summary of business outcome and impact",
   "whatWasBuilt": ["Concrete user-facing or operational behavior delivered"],
   "keyDecisions": [
-    {"decision": "What was chosen", "rationale": "Why it was chosen", "tradeoff": "What trade-off it makes"}
+    {"decision": "What was chosen", "rationale": "Why it was chosen", "tradeOff": "What trade-off it makes"}
   ],
   "verificationProof": ["Tests, coverage, mutation score, or replay parity verified"],
   "knownLimitationsAndNextSteps": ["Any remaining limitation or recommended follow-up"]

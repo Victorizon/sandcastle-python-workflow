@@ -265,6 +265,7 @@ export function createSandcastleActivities(): SandcastleActivities {
           ticketMd = execFileSync(pythonBin, ["scripts/local_tracker.py", "view", ticket.id], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] });
           lineBudget = extractTicketLineBudget(ticketMd, DEFAULT_DRIFT_CONFIG.maxDiffLines);
         } catch { /* fallback to default drift budget */ }
+        const preHead = (await reviewSandbox.exec("git rev-parse HEAD")).stdout.trim();
         const preNumstat = await reviewSandbox.exec("git diff --numstat main..HEAD");
         const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(preNumstat.stdout);
         const scopeCtx = buildReviewScopeContext({
@@ -283,7 +284,10 @@ export function createSandcastleActivities(): SandcastleActivities {
           logging: { type: "file", path: reviewLogPath },
         });
         try { projectLogToMemory(reviewLogPath); } catch { /* non-fatal */ }
-        // Reviewer is strictly read-only; check.py + adversarial_scan already passed in runVerifyPhase.
+        // Mechanically enforce read-only review: reject if Reviewer modified worktree or HEAD
+        const postHead = (await reviewSandbox.exec("git rev-parse HEAD")).stdout.trim();
+        const postDirty = (await reviewSandbox.exec("git status --porcelain")).stdout.trim();
+        const readOnlyIntact = postHead === preHead && postDirty.length === 0;
         const verdict = parseVerdict(review.stdout);
         const scopeBySummary = new Map((verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]));
         const findings: FindingRecord[] = (verdict?.blockingIssues ?? []).map((issue) => {
@@ -299,12 +303,14 @@ export function createSandcastleActivities(): SandcastleActivities {
           ? `${baseSummary} (measured: ${rawLines} raw / ${weightedLines} weighted lines across ${diffFiles} file(s) vs limit ${lineBudget})`
           : baseSummary;
         const lastCtx = review.iterations.at(-1)?.contextWindow;
+        const approved = Boolean(verdict?.approved) && readOnlyIntact;
+        const finalSummary = readOnlyIntact ? summary : `${summary} [BLOCKED: Reviewer modified repository files during read-only review]`;
         tracer.recordSpan({
-          cycle: round, sliceId: ticket.id, phase: "review", outcome: verdict?.approved ? "pass" : "fail",
-          durationMs: performance.now() - t0, detail: summary, logFile: reviewLogPath,
+          cycle: round, sliceId: ticket.id, phase: "review", outcome: approved ? "pass" : "fail",
+          durationMs: performance.now() - t0, detail: finalSummary, logFile: reviewLogPath,
           contextTokens: lastCtx?.tokens, contextLimit: lastCtx?.limit, diffLines: rawLines,
         });
-        return { approved: Boolean(verdict?.approved), postCheckPassed: true, summary, findings, diffSizeOnly };
+        return { approved, postCheckPassed: readOnlyIntact, summary: finalSummary, findings, diffSizeOnly };
       });
     },
 

@@ -53,22 +53,27 @@ const VerdictSchema = z.object({
     .optional(),
 });
 
-const SplitPlanSchema = z.object({
-  reason: z.string().min(1),
-  subtickets: z
-    .array(
-      z.object({
-        title: z.string().min(1),
-        what_to_build: z.string().min(1),
-        acceptance_criteria: z.array(z.string().min(1)).min(1),
-        blocked_by_indexes: z.array(z.number().int().min(0)).default([]),
-        scope_expansion: z.boolean().optional(),
-        req_ids: z.array(z.string()).optional(),
-      }),
-    )
-    .min(2)
-    .max(3),
-});
+export const SplitPlanSchema = z
+  .object({
+    reason: z.string().min(1),
+    subtickets: z
+      .array(
+        z.object({
+          title: z.string().min(1),
+          what_to_build: z.string().min(1),
+          acceptance_criteria: z.array(z.string().min(1)).min(1),
+          blocked_by_indexes: z.array(z.number().int().min(0)).default([]),
+          scope_expansion: z.boolean().optional(),
+          req_ids: z.array(z.string()).optional(),
+        }),
+      )
+      .min(2)
+      .max(3),
+  })
+  .refine(
+    (plan) => plan.subtickets.every((st, idx) => st.blocked_by_indexes.every((dep) => dep < idx)),
+    { message: "blocked_by_indexes must reference only strictly earlier subtickets (< idx)" },
+  );
 
 export type PlannedTicket = z.infer<typeof PlanSchema>["tickets"][number];
 
