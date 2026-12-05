@@ -12,7 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseCheckMetrics } from "./dashboard.js";
+import { parseCheckMetrics, parseVerifyReport } from "./dashboard.js";
 import { RunTracer } from "./diagnostics.js";
 import { mergeAndVerifyBatch } from "./merge-gate.js";
 import {
@@ -161,6 +161,29 @@ test("parseCheckMetrics parses real stdout from live python scripts/check.py", (
   const metrics = parseCheckMetrics(out);
   assert.equal(metrics.coveragePercent, 100);
   assert.equal(metrics.mutationScore, 100);
+});
+
+test("parseVerifyReport extracts summary metrics and adversarial scan block", () => {
+  const sampleStdout = [
+    "17 passed in 1.25s",
+    "Coverage floor PASS: 100.00% >= 100.00%.",
+    "Mutation score: 30/30 killed (100.0%).",
+    "ALL CHECKS PASSED.",
+    "=== Deterministic Adversarial Scan ===",
+    "[PASS] gitleaks: 0 secrets",
+    "[PASS] diff-cover: 100%",
+  ].join("\n");
+  const full = parseVerifyReport(sampleStdout, "abc1234");
+  assert.equal(
+    full.verifySummary,
+    "check.py PASSED on abc1234 | 17 tests passed | coverage 100.00% | mutation 30/30 killed (100.0%).",
+  );
+  assert.match(full.adversarialScanReport, /^=== Deterministic Adversarial Scan ===/u);
+  assert.match(full.adversarialScanReport, /\[PASS\] diff-cover: 100%/u);
+
+  const partial = parseVerifyReport("ALL CHECKS PASSED.\n", null);
+  assert.equal(partial.verifySummary, "check.py PASSED on HEAD");
+  assert.equal(partial.adversarialScanReport, "(adversarial scan output unavailable)");
 });
 
 test("mergeAndVerifyBatch real git rollback restores HEAD and deletes untracked files", async () => {

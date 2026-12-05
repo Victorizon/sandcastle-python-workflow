@@ -844,7 +844,13 @@ test("Parallel PoW + Independent Reviewer run concurrently and PoW defects block
 
     const activities = makeStubActivities({
       reconcileSliceGit: async () => ({ baseSha: "base000", candidateSha: currentSha, hasUncommittedEdits: false }),
-      runVerifyPhase: async () => ({ passed: true, tamperBlocked: false, candidateSha: currentSha }),
+      runVerifyPhase: async () => ({
+        passed: true,
+        tamperBlocked: false,
+        candidateSha: currentSha,
+        verifySummary: `check.py PASSED on ${currentSha} | 17 tests passed | coverage 100.00%`,
+        adversarialScanReport: "=== Deterministic Adversarial Scan ===\n[PASS] gitleaks: clean",
+      }),
       runPowPhase: async () => {
         powRound += 1;
         inFlight += 1;
@@ -862,10 +868,11 @@ test("Parallel PoW + Independent Reviewer run concurrently and PoW defects block
         }
         return { status: "available", summary: "All probes verified", evidenceText: "ok", defectFound: false };
       },
-      runReviewPhase: async ({ powEvidence }) => {
+      runReviewPhase: async ({ verifySummary, adversarialScanReport }) => {
         inFlight += 1;
         maxInFlight = Math.max(maxInFlight, inFlight);
-        if (powRound === 1) assert.match(powEvidence, /PoW failed on empty payload/u);
+        assert.match(verifySummary ?? "", /check\.py PASSED on cand-v/u);
+        assert.match(adversarialScanReport ?? "", /Deterministic Adversarial Scan/u);
         await new Promise((r) => setTimeout(r, 80));
         inFlight -= 1;
         return {
@@ -899,7 +906,7 @@ test("Parallel PoW + Independent Reviewer run concurrently and PoW defects block
       }),
     );
 
-    assert.equal(maxInFlight, 1, "PoW and Reviewer MUST execute sequentially to avoid shared worktree collisions");
+    assert.equal(maxInFlight, 2, "PoW and Reviewer MUST execute concurrently in isolated worktrees");
     assert.equal(fixCalls, 1, "PoW defect MUST block merge and trigger Fixer even when Reviewer approved");
     assert.equal(result.outcome, "ready_to_merge");
     assert.equal(result.candidateSha, "cand-v2");
