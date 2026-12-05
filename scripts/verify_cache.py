@@ -50,9 +50,14 @@ _ENV_FINGERPRINT_KEYS: tuple[str, ...] = (
     "PYTEST_PLUGINS",
     "COVERAGE_FILE",
     "COVERAGE_RCFILE",
+    "COVERAGE_PROCESS_START",
     "PYTHONUTF8",
     "PYTHONNOUSERSITE",
     "PYTHONIOENCODING",
+    "PYTHONWARNINGS",
+    "PYTHONDONTWRITEBYTECODE",
+    "GIT_CONFIG_GLOBAL",
+    "GIT_CONFIG_NOSYSTEM",
     "PATH",
     "CI",
     "VIRTUAL_ENV",
@@ -65,9 +70,16 @@ def _hash_path_entry(
     rel_b = path.relative_to(root).as_posix().encode("utf-8", errors="surrogateescape")
     if path.is_symlink():
         target_b = os.readlink(path).encode("utf-8", errors="surrogateescape")
-        update(prefix + b"SYM:" + rel_b + b":" + target_b + b"\0")
+        if path.is_file():
+            update(prefix + b"SYM:" + rel_b + b":" + target_b + b":" + path.read_bytes() + b"\0")
+        elif path.is_dir():
+            update(prefix + b"SYM_DIR:" + rel_b + b":" + target_b + b"\0")
+        else:
+            update(prefix + b"SYM_BROKEN:" + rel_b + b":" + target_b + b"\0")
     elif path.is_file():
         update(prefix + b"FILE:" + rel_b + b":" + path.read_bytes() + b"\0")
+    elif path.is_dir():
+        update(prefix + b"DIR:" + rel_b + b"\0")
     else:
         update(prefix + b"MISS:" + rel_b + b"\0")
 
@@ -125,24 +137,92 @@ def _hash_git_state(root: Path, update: Callable[[bytes], None]) -> bool:
     return True
 
 
+def _raise_walk_error(err: OSError) -> None:
+    raise err
+
+
+def _dir_identity(dir_path: Path) -> tuple[str, tuple[int, int] | None]:
+    st = dir_path.stat()
+    ino_key = (st.st_dev, st.st_ino) if st.st_ino else None
+    return os.path.realpath(dir_path), ino_key
+
+
+def _mark_dir_visited(dir_path: Path, seen_real: set[str], seen_inos: set[tuple[int, int]]) -> bool:
+    real, ino_key = _dir_identity(dir_path)
+    if real in seen_real or (ino_key is not None and ino_key in seen_inos):
+        return False
+    seen_real.add(real)
+    if ino_key is not None:
+        seen_inos.add(ino_key)
+    return True
+
+
+def _can_descend_dir(dir_path: Path, seen_real: set[str], seen_inos: set[tuple[int, int]]) -> bool:
+    try:
+        real, ino_key = _dir_identity(dir_path)
+    except OSError:
+        if dir_path.is_symlink():
+            return False
+        raise
+    return real not in seen_real and (ino_key is None or ino_key not in seen_inos)
+
+
+def _walk_matching_paths(
+    root: Path,
+    base: Path,
+    predicate: Callable[[str], bool],
+    scan_map: dict[str, Path],
+) -> None:
+    if base.is_symlink():
+        scan_map[base.relative_to(root).as_posix()] = base
+    if not base.is_dir():
+        return
+    seen_real: set[str] = set()
+    seen_inos: set[tuple[int, int]] = set()
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=True, onerror=_raise_walk_error):
+        cur = Path(dirpath)
+        if not _mark_dir_visited(cur, seen_real, seen_inos):
+            dirnames[:] = []
+            continue
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d in _SKIP_WALK_DIRS:
+                continue
+            d_path = cur / d
+            if d_path.is_symlink():
+                scan_map[d_path.relative_to(root).as_posix()] = d_path
+            if _can_descend_dir(d_path, seen_real, seen_inos):
+                kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+        for fname in sorted(filenames):
+            if predicate(fname):
+                fpath = cur / fname
+                scan_map[fpath.relative_to(root).as_posix()] = fpath
+
+
 def _hash_hook_and_python_files(root: Path, update: Callable[[bytes], None]) -> None:
     extra_names = _PYTEST_HOOK_FILENAMES | _ROOT_TOOL_CONFIGS
-    scan_paths: list[Path] = [
-        candidate
-        for name in sorted(extra_names)
-        if (candidate := root / name).is_symlink() or candidate.is_file()
-    ]
+    scan_map: dict[str, Path] = {}
+    for name in sorted(extra_names):
+        candidate = root / name
+        if candidate.is_symlink() or candidate.is_file():
+            scan_map[name] = candidate
+
+    def is_code_or_hook(fname: str) -> bool:
+        return fname.endswith((".py", ".pyi")) or fname in extra_names
+
     for sub in _SCAN_DIRS:
-        base = root / sub
-        if not base.is_dir():
-            continue
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_WALK_DIRS)
-            for fname in sorted(filenames):
-                if fname.endswith(".py") or fname in extra_names:
-                    scan_paths.append(Path(dirpath) / fname)
-    for item in sorted(scan_paths, key=lambda p: p.relative_to(root).as_posix()):
-        _hash_path_entry(root, item, b"HOOK:", update)
+        _walk_matching_paths(root, root / sub, is_code_or_hook, scan_map)
+
+    _walk_matching_paths(
+        root,
+        root / "tests" / "fixtures",
+        lambda fname: fname.endswith(".json"),
+        scan_map,
+    )
+
+    for rel in sorted(scan_map):
+        _hash_path_entry(root, scan_map[rel], b"HOOK:", update)
 
 
 def _hash_runtime_and_env(update: Callable[[bytes], None]) -> None:

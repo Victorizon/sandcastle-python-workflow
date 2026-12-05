@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -379,3 +380,82 @@ def test_verify_cache_fails_closed_when_git_missing_on_path(
     assert "cached" not in detail1 and "cached" not in detail2
     assert not cache_path.exists()
     assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_verify_layer_3_invalidates_on_fixtures_pyi_symlinks_and_extra_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, runs_log = _init_stub_verify_repo(tmp_path / "sym_fix")
+    (repo / ".gitignore").write_text(
+        ".sandcastle/\n*_local.json\n*.pyi\n*_local.py\nsymdir_local/\n",
+        encoding="utf-8",
+    )
+    (repo / ".git" / "info" / "exclude").write_text(
+        "tests/fixtures/excluded_dir/\n", encoding="utf-8"
+    )
+    (repo / "tests" / "fixtures" / "excluded_dir").mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "ignore rules"], cwd=repo, check=True, capture_output=True
+    )
+
+    extra_env = (
+        ("PYTHONWARNINGS", "error"),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("COVERAGE_PROCESS_START", "pyproject.toml"),
+        ("GIT_CONFIG_GLOBAL", str(tmp_path / "empty.gitconfig")),
+        ("GIT_CONFIG_NOSYSTEM", "1"),
+    )
+    for key, _ in extra_env:
+        monkeypatch.delenv(key, raising=False)
+
+    cache_path = repo / ".sandcastle" / ".cache" / "verify-check-cache.json"
+
+    def expect_miss() -> None:
+        prior = len(runs_log.read_text(encoding="utf-8").splitlines()) if runs_log.exists() else 0
+        ok, detail = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+        assert ok is True and "cached" not in detail
+        assert len(runs_log.read_text(encoding="utf-8").splitlines()) == prior + 1
+
+    expect_miss()
+    for key, val in extra_env:
+        monkeypatch.setenv(key, val)
+        expect_miss()
+
+    # 1. Gitignored tests/fixtures/**/*.json (.gitignore and .git/info/exclude)
+    (repo / "tests" / "fixtures" / "pii_local.json").write_text('{"k": 1}\n', encoding="utf-8")
+    expect_miss()
+    (repo / "tests" / "fixtures" / "excluded_dir" / "item.json").write_text(
+        '{"k": 2}\n', encoding="utf-8"
+    )
+    expect_miss()
+
+    # 2. Gitignored *.pyi stub under _SCAN_DIRS
+    (repo / "src" / "mod.pyi").write_text("VALUE: int\n", encoding="utf-8")
+    expect_miss()
+
+    # 3. Symlinked .py file target mutation and dangling target transition
+    ext_file = tmp_path / "ext_test.py"
+    ext_file.write_text("def test_sym() -> None:\n    assert 1 == 1\n", encoding="utf-8")
+    os.symlink(ext_file, repo / "tests" / "test_sym_local.py")
+    expect_miss()
+    ext_file.write_text("def test_sym() -> None:\n    assert 1 == 2\n", encoding="utf-8")
+    expect_miss()
+    ext_file.unlink()
+    expect_miss()
+
+    # 4. Gitignored symlinked directory + symlink cycle back into tests/
+    ext_dir = tmp_path / "ext_dir"
+    ext_dir.mkdir()
+    (ext_dir / "test_sub.py").write_text(
+        "def test_sub() -> None:\n    assert 2 == 2\n", encoding="utf-8"
+    )
+    os.symlink(repo / "tests", ext_dir / "loop_back", target_is_directory=True)
+    os.symlink(ext_dir, repo / "tests" / "symdir_local", target_is_directory=True)
+    expect_miss()
+    ok_hit, detail_hit = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok_hit is True and "cached for verified tree" in detail_hit
+    (ext_dir / "test_sub.py").write_text(
+        "def test_sub() -> None:\n    assert 2 == 3\n", encoding="utf-8"
+    )
+    expect_miss()
