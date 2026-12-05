@@ -387,7 +387,7 @@ def test_verify_layer_3_invalidates_on_fixtures_pyi_symlinks_and_extra_env(
 ) -> None:
     repo, runs_log = _init_stub_verify_repo(tmp_path / "sym_fix")
     (repo / ".gitignore").write_text(
-        ".sandcastle/\n*_local.json\n*.pyi\n*_local.py\nsymdir_local/\n",
+        ".sandcastle/\n.coverage*\n*_local.json\n*.pyi\n*_local.py\nsymdir_local/\n",
         encoding="utf-8",
     )
     (repo / ".git" / "info" / "exclude").write_text(
@@ -416,10 +416,17 @@ def test_verify_layer_3_invalidates_on_fixtures_pyi_symlinks_and_extra_env(
         ok, detail = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
         assert ok is True and "cached" not in detail
         assert len(runs_log.read_text(encoding="utf-8").splitlines()) == prior + 1
+        ok_hit, detail_hit = verify_mod.check_layer_3(
+            use_cache=True, root=repo, cache_path=cache_path
+        )
+        assert ok_hit is True and "cached for verified tree" in detail_hit
+        assert len(runs_log.read_text(encoding="utf-8").splitlines()) == prior + 1
 
     expect_miss()
     for key, val in extra_env:
         monkeypatch.setenv(key, val)
+        expect_miss()
+        monkeypatch.delenv(key, raising=False)
         expect_miss()
 
     # 1. Gitignored tests/fixtures/**/*.json (.gitignore and .git/info/exclude)
@@ -453,8 +460,6 @@ def test_verify_layer_3_invalidates_on_fixtures_pyi_symlinks_and_extra_env(
     os.symlink(repo / "tests", ext_dir / "loop_back", target_is_directory=True)
     os.symlink(ext_dir, repo / "tests" / "symdir_local", target_is_directory=True)
     expect_miss()
-    ok_hit, detail_hit = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
-    assert ok_hit is True and "cached for verified tree" in detail_hit
     (ext_dir / "test_sub.py").write_text(
         "def test_sub() -> None:\n    assert 2 == 3\n", encoding="utf-8"
     )
