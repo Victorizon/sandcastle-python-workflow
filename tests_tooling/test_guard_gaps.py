@@ -5,15 +5,34 @@ from __future__ import annotations
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 REJECT_PAIR = (
     "    assert result.decision is Decision.REJECT\n    assert result.auto_execute is False\n"
 )
-COPY_IGNORE = shutil.ignore_patterns(
-    ".git", ".venv", "__pycache__", "*.pyc", ".pytest_cache", ".ruff_cache", "node_modules"
+_STATIC_IGNORE = shutil.ignore_patterns(
+    ".git",
+    ".venv",
+    "__pycache__",
+    "*.pyc",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    "*.egg-info",
 )
+_TEMPLATE_CACHE: dict[str, Path] = {}
+
+
+def _ignore_repo_copy(directory: str, names: list[str]) -> set[str]:
+    ignored = _STATIC_IGNORE(directory, names)
+    if Path(directory) == ROOT / ".sandcastle":
+        ignored.update(n for n in ("logs", "worktrees", ".cache") if n in names)
+    return ignored
 
 
 def _git(repo: Path, *args: str) -> None:
@@ -25,13 +44,29 @@ def _git(repo: Path, *args: str) -> None:
     )
 
 
-def _init_temp_git_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / "repo"
-    shutil.copytree(ROOT, repo, ignore=COPY_IGNORE)
+def _build_template_git_repo(repo: Path) -> Path:
+    shutil.copytree(ROOT, repo, ignore=_ignore_repo_copy)
     _git(repo, "init", "-q", "-b", "main")
     _git(repo, "add", ".")
     _git(repo, "commit", "-qm", "initial commit")
     return repo
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_git_template(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    tpl = _build_template_git_repo(tmp_path_factory.mktemp("guard_gaps_tpl") / "repo")
+    _TEMPLATE_CACHE["repo"] = tpl
+    yield
+    _TEMPLATE_CACHE.clear()
+
+
+def _init_temp_git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    tpl = _TEMPLATE_CACHE.get("repo")
+    if tpl is not None:
+        shutil.copytree(tpl, repo)
+        return repo
+    return _build_template_git_repo(repo)
 
 
 def _run_test_guard(

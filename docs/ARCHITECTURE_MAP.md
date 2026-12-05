@@ -70,6 +70,7 @@ flowchart LR
     n_scripts_tracker_renumber_py["scripts/tracker_renumber.py"]
     n_scripts_upstream_report_py["scripts/upstream_report.py"]
     n_scripts_venv_run_py["scripts/venv_run.py"]
+    n_scripts_verify_cache_py["scripts/verify_cache.py"]
     n_scripts_verify_workflow_ready_py["scripts/verify_workflow_ready.py"]
   end
   subgraph Domain_Source["Domain Source"]
@@ -289,6 +290,7 @@ flowchart LR
   n_scripts_upstream_report_py --> n_scripts_setup_py
   n_scripts_upstream_report_py --> n_scripts_verify_workflow_ready_py
   n_scripts_upstream_report_py -.-> n_state_sandcastle_logs
+  n_scripts_verify_cache_py --> n_scripts_verify_workflow_ready_py
   n_scripts_verify_workflow_ready_py --> n_sandcastle_decompose_prompt_md
   n_scripts_verify_workflow_ready_py --> n_sandcastle_fix_prompt_md
   n_scripts_verify_workflow_ready_py --> n_sandcastle_goal_closeout_prompt_md
@@ -317,6 +319,7 @@ flowchart LR
   n_scripts_verify_workflow_ready_py --> n_scripts_test_quality_ast_py
   n_scripts_verify_workflow_ready_py --> n_scripts_upstream_report_py
   n_scripts_verify_workflow_ready_py --> n_scripts_venv_run_py
+  n_scripts_verify_workflow_ready_py --> n_scripts_verify_cache_py
   n_src_app_processors_order_triage_py --> n_src_app_adapters_external_client_py
 ```
 

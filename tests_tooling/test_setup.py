@@ -10,11 +10,16 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def _load_setup_module() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("setup_script", ROOT / "scripts" / "setup.py")
+def _load_script_module(name: str, filename: str) -> ModuleType:
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / filename)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = mod
@@ -22,7 +27,9 @@ def _load_setup_module() -> ModuleType:
     return mod
 
 
-setup_mod = _load_setup_module()
+setup_mod = _load_script_module("setup_script", "setup.py")
+verify_cache_mod = _load_script_module("verify_cache_script", "verify_cache.py")
+verify_mod = _load_script_module("verify_workflow_ready_script", "verify_workflow_ready.py")
 
 
 def test_parse_semver_major() -> None:
@@ -155,3 +162,220 @@ def test_non_src_notebook_repo_adoption_runs_baselines_and_check_cleanly(tmp_pat
     )
     assert check_res.returncode == 0, check_res.stdout + check_res.stderr
     assert "ALL CHECKS PASSED." in check_res.stdout
+
+
+def _init_stub_verify_repo(
+    tmp_path: Path, exit_code: int = 0, git_init: bool = True
+) -> tuple[Path, Path]:
+    repo = tmp_path / "repo"
+    required = [
+        "pyproject.toml",
+        "requirements-dev.txt",
+        ".pre-commit-config.yaml",
+        "scripts/ratchet.py",
+        "scripts/ratchet-baseline.json",
+        "scripts/branch_guard.py",
+        "scripts/test_guard.py",
+        "scripts/test_quality_ast.py",
+        "scripts/coverage-baseline.json",
+        "scripts/mutation_check.py",
+        "scripts/anti_bloat_guard.py",
+        "scripts/adversarial_scan.py",
+        "scripts/venv_run.py",
+        "scripts/setup.py",
+        "scripts/upstream_report.py",
+        "scripts/arch_map.py",
+        "scripts/adr_miner.py",
+        "LEGACY_REFACTORING_PLAYBOOK.md",
+    ]
+    for rel in required:
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("# stub\n", encoding="utf-8")
+
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    (repo / "src" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    runs_log = repo / ".sandcastle" / "check_runs.log"
+    runs_log.parent.mkdir(parents=True, exist_ok=True)
+    (repo / ".gitignore").write_text(".sandcastle/\n", encoding="utf-8")
+    (repo / "scripts" / "check.py").write_text(
+        "import sys\n"
+        "from pathlib import Path\n"
+        "log = Path('.sandcastle/check_runs.log')\n"
+        "with log.open('a', encoding='utf-8') as fh:\n"
+        "    fh.write('run\\n')\n"
+        f"sys.exit({exit_code})\n",
+        encoding="utf-8",
+    )
+    if git_init:
+        for git_args in (
+            ["init", "-b", "main"],
+            ["config", "user.email", "test@example.com"],
+            ["config", "user.name", "Test"],
+            ["add", "-A"],
+            ["commit", "-m", "init"],
+        ):
+            subprocess.run(["git", *git_args], cwd=repo, check=True, capture_output=True)
+    return repo, runs_log
+
+
+def test_verify_layer_3_cache_hits_invalidates_and_recovers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, runs_log = _init_stub_verify_repo(tmp_path)
+    cache_path = repo / ".sandcastle" / ".cache" / "verify-check-cache.json"
+
+    # 1. Cold run executes check.py once and writes cache
+    ok1, detail1 = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok1 is True, detail1
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 1
+    assert cache_path.is_file()
+
+    # 2. Warm repeat on identical state hits cache and skips check.py
+    ok2, detail2 = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok2 is True
+    assert "cached for verified tree" in detail2
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 1
+
+    # 3. Source edit invalidates cache immediately
+    (repo / "src" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
+    ok3, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok3 is True
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 2
+
+    # 4. New root conftest.py invalidates cache
+    (repo / "conftest.py").write_text("# hook\n", encoding="utf-8")
+    ok4, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok4 is True
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 3
+
+    # 5. Git ref change invalidates cache
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-m", "bump"], cwd=repo, check=True, capture_output=True
+    )
+    ok5, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok5 is True
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 4
+
+    # 6. Env var change invalidates cache
+    monkeypatch.setenv("HYPOTHESIS_PROFILE", "deep")
+    ok6, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok6 is True
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 5
+
+    # 7. --no-cache / SANDCASTLE_VERIFY_NO_CACHE=1 forces execution
+    ok7, detail7 = verify_mod.check_layer_3(use_cache=False, root=repo, cache_path=cache_path)
+    assert ok7 is True
+    assert "cached" not in detail7
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 6
+
+    monkeypatch.setenv("SANDCASTLE_VERIFY_NO_CACHE", "1")
+    ok8, detail8 = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok8 is True
+    assert "cached" not in detail8
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 7
+    monkeypatch.delenv("SANDCASTLE_VERIFY_NO_CACHE")
+
+    # 8. Corrupt cache JSON recovers cleanly
+    cache_path.write_text("{not valid json", encoding="utf-8")
+    ok9, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok9 is True
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 8
+    assert json.loads(cache_path.read_text(encoding="utf-8"))["passed"] is True
+
+
+def test_verify_layer_3_failure_never_caches_and_non_git_fails_closed(tmp_path: Path) -> None:
+    repo, runs_log = _init_stub_verify_repo(tmp_path / "fail", exit_code=1)
+    cache_path = repo / ".sandcastle" / ".cache" / "verify-check-cache.json"
+
+    ok, detail = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok is False
+    assert "failed" in detail
+    assert not cache_path.exists()
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 1
+
+    # Non-git directory fails closed (always runs check.py, never caches)
+    non_git, ng_log = _init_stub_verify_repo(tmp_path / "nongit", exit_code=0, git_init=False)
+    ng_cache = non_git / ".sandcastle" / ".cache" / "verify-check-cache.json"
+    assert verify_mod.check_layer_3(use_cache=True, root=non_git, cache_path=ng_cache)[0] is True
+    assert verify_mod.check_layer_3(use_cache=True, root=non_git, cache_path=ng_cache)[0] is True
+    assert not ng_cache.exists()
+    assert len(ng_log.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_verify_layer_3_cache_invalidates_on_runtime_env_and_gitignored_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, runs_log = _init_stub_verify_repo(tmp_path / "ignored_env")
+    (repo / ".gitignore").write_text(
+        ".sandcastle/\n*_local.py\nruff.toml\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "ignore local test and ruff"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    (repo / "tests").mkdir(parents=True, exist_ok=True)
+    cache_path = repo / ".sandcastle" / ".cache" / "verify-check-cache.json"
+    env_cases = (
+        ("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1"),
+        ("PYTEST_PLUGINS", "custom_plugin"),
+        ("COVERAGE_FILE", ".coverage.custom"),
+        ("COVERAGE_RCFILE", ".coveragerc.custom"),
+        ("PYTHONUTF8", "1"),
+        ("PYTHONNOUSERSITE", "1"),
+        ("PYTHONIOENCODING", "ascii"),
+    )
+    for env_key, _ in env_cases:
+        monkeypatch.delenv(env_key, raising=False)
+
+    ok1, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok1 is True
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 1
+
+    expected_runs = 1
+    for env_key, env_val in env_cases:
+        monkeypatch.setenv(env_key, env_val)
+        ok, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+        assert ok is True
+        expected_runs += 1
+        assert len(runs_log.read_text(encoding="utf-8").splitlines()) == expected_runs
+
+    # Gitignored tests/*.py file still invalidates cache
+    (repo / "tests" / "test_extra_local.py").write_text(
+        "def test_ok() -> None:\n    assert 1 == 1\n",
+        encoding="utf-8",
+    )
+    ok_test, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok_test is True
+    expected_runs += 1
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == expected_runs
+
+    # Gitignored root tool config (ruff.toml) still invalidates cache
+    (repo / "ruff.toml").write_text("line-length = 100\n", encoding="utf-8")
+    ok_ruff, _ = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok_ruff is True
+    expected_runs += 1
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == expected_runs
+
+
+def test_verify_cache_fails_closed_when_git_missing_on_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo, runs_log = _init_stub_verify_repo(tmp_path / "no_git")
+    cache_path = repo / ".sandcastle" / ".cache" / "verify-check-cache.json"
+    empty_bin = tmp_path / "empty_bin"
+    empty_bin.mkdir()
+
+    monkeypatch.setenv("PATH", str(empty_bin))
+    assert verify_cache_mod.compute_verify_fingerprint(repo) is None
+
+    ok1, detail1 = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    ok2, detail2 = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
+    assert ok1 is True and ok2 is True
+    assert "cached" not in detail1 and "cached" not in detail2
+    assert not cache_path.exists()
+    assert len(runs_log.read_text(encoding="utf-8").splitlines()) == 2

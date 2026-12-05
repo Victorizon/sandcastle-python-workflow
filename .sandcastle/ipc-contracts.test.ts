@@ -154,15 +154,85 @@ test("local_tracker.py IPC contract: check-cycles, list --json, comment, set-sta
   }
 });
 
-test("parseCheckMetrics parses real stdout from live python scripts/check.py", () => {
-  const out = execFileSync(PYTHON_BIN, ["scripts/check.py"], {
-    cwd: REPO_ROOT,
-    encoding: "utf8",
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-  const metrics = parseCheckMetrics(out);
-  assert.equal(metrics.coveragePercent, 100);
-  assert.equal(metrics.mutationScore, 100);
+test("parseCheckMetrics parses real stdout from live test_guard.py and mutation_check.py", () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-check-metrics-"));
+  try {
+    mkdirSync(path.join(tmpDir, "src", "app", "processors"), { recursive: true });
+    mkdirSync(path.join(tmpDir, "tests"), { recursive: true });
+    mkdirSync(path.join(tmpDir, "scripts"), { recursive: true });
+    writeFileSync(path.join(tmpDir, "src", "app", "__init__.py"), "", "utf8");
+    writeFileSync(path.join(tmpDir, "src", "app", "processors", "__init__.py"), "", "utf8");
+    writeFileSync(
+      path.join(tmpDir, "src", "app", "processors", "sample.py"),
+      "def is_even(value: int) -> bool:\n    return value % 2 == 0\n",
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "tests", "test_sample.py"),
+      [
+        "from app.processors.sample import is_even",
+        "",
+        "",
+        "def test_is_even_accepts_even_and_rejects_odd() -> None:",
+        "    assert is_even(2) is True",
+        "    assert is_even(3) is False",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "pyproject.toml"),
+      '[tool.pytest.ini_options]\npythonpath = ["src"]\n',
+      "utf8",
+    );
+    writeFileSync(
+      path.join(tmpDir, "scripts", "coverage-baseline.json"),
+      '{"min_percent": 100.0}\n',
+      "utf8",
+    );
+
+    const pytestOut = execFileSync(
+      PYTHON_BIN,
+      ["-m", "pytest", "--cov=src", "--cov-report=json:.coverage.json", "-q"],
+      { cwd: tmpDir, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const guardOut = execFileSync(
+      PYTHON_BIN,
+      [
+        path.join(REPO_ROOT, "scripts", "test_guard.py"),
+        "--root",
+        tmpDir,
+        "--coverage-json",
+        path.join(tmpDir, ".coverage.json"),
+      ],
+      { cwd: tmpDir, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const mutOut = execFileSync(
+      PYTHON_BIN,
+      [
+        path.join(REPO_ROOT, "scripts", "mutation_check.py"),
+        "--root",
+        tmpDir,
+        "--workers",
+        "1",
+        "--skip-baseline",
+      ],
+      { cwd: tmpDir, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] },
+    );
+
+    const out = [pytestOut, guardOut, mutOut].join("\n");
+    const metrics = parseCheckMetrics(out);
+    assert.equal(metrics.coveragePercent, 100);
+    assert.equal(metrics.mutationScore, 100);
+
+    const report = parseVerifyReport(out, "abc1234");
+    assert.equal(
+      report.verifySummary,
+      "check.py PASSED on abc1234 | 1 tests passed | coverage 100.00% | mutation 1/1 killed (100.0%).",
+    );
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test("parseVerifyReport extracts summary metrics and adversarial scan block", () => {
