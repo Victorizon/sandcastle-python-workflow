@@ -12,6 +12,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
+import * as sandcastle from "@ai-hero/sandcastle";
 import { parseCheckMetrics, parseVerifyReport } from "./dashboard.js";
 import { RunTracer } from "./diagnostics.js";
 import { mergeAndVerifyBatch } from "./merge-gate.js";
@@ -22,6 +23,7 @@ import {
 } from "./preflight.js";
 import { resolvePythonBin } from "./resilience.js";
 import type { PlannedTicket, SliceRuntimeContext } from "./slice-container.js";
+import { cleanupReviewWorktreeAndBranch } from "./slice-review.js";
 import { withPeriodicHeartbeat } from "./temporal-activities.js";
 import { buildTrackerGraphSnapshot } from "./temporal-types.js";
 
@@ -184,6 +186,13 @@ test("parseVerifyReport extracts summary metrics and adversarial scan block", ()
   const partial = parseVerifyReport("ALL CHECKS PASSED.\n", null);
   assert.equal(partial.verifySummary, "check.py PASSED on HEAD");
   assert.equal(partial.adversarialScanReport, "(adversarial scan output unavailable)");
+
+  const blankMut = parseVerifyReport("Coverage floor PASS: NaN%\nMutation score:   \n", null);
+  assert.equal(blankMut.verifySummary, "check.py PASSED on HEAD");
+  assert.equal(blankMut.verifySummary.includes("| mutation"), false);
+
+  const blankMutWithNextLine = parseVerifyReport("Mutation score:   \nALL CHECKS PASSED.\n", null);
+  assert.equal(blankMutWithNextLine.verifySummary, "check.py PASSED on HEAD");
 });
 
 test("mergeAndVerifyBatch real git rollback restores HEAD and deletes untracked files", async () => {
@@ -255,4 +264,66 @@ test("P0 contract: buildTrackerGraphSnapshot treats canonical ready-for-agent ti
 
   const result = await withPeriodicHeartbeat("test:hb", async () => "ok", 5);
   assert.equal(result, "ok");
+});
+
+test("cleanupReviewWorktreeAndBranch removes dirty review worktree and review branch on exit/throw", async () => {
+  const repoDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-review-cleanup-"));
+  const reviewBranch = "sandcastle-review/demo-1-r1-test";
+  let reviewWorktreePath: string | null = null;
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.name", "Test Bot"], { cwd: repoDir, stdio: "pipe" });
+    writeFileSync(path.join(repoDir, "app.py"), "VALUE = 1\n", "utf8");
+    execFileSync("git", ["add", "app.py"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["branch", "sandcastle/ticket-1"], { cwd: repoDir, stdio: "pipe" });
+
+    const stubSandbox = sandcastle.createBindMountSandboxProvider({
+      name: "stub",
+      create: async ({ worktreePath }) => ({
+        worktreePath,
+        exec: async () => ({ stdout: "", stderr: "", exitCode: 0 }),
+        copyFileIn: async () => {},
+        copyFileOut: async () => {},
+        close: async () => {},
+      }),
+    });
+
+    try {
+      await using reviewSandbox = await sandcastle.createSandbox({
+        sandbox: stubSandbox,
+        branch: reviewBranch,
+        baseBranch: "sandcastle/ticket-1",
+        cwd: repoDir,
+      });
+      reviewWorktreePath = reviewSandbox.worktreePath;
+      writeFileSync(path.join(reviewSandbox.worktreePath, "untracked_probe.tmp"), "remnant\n", "utf8");
+      throw new Error("simulated review failure");
+    } catch {
+      /* expected */
+    } finally {
+      cleanupReviewWorktreeAndBranch(reviewWorktreePath, reviewBranch, repoDir);
+    }
+
+    assert.ok(reviewWorktreePath !== null);
+    assert.equal(existsSync(reviewWorktreePath), false);
+    const worktreeList = execFileSync("git", ["worktree", "list", "--porcelain"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    });
+    assert.equal(worktreeList.includes(reviewBranch), false);
+    const branchList = execFileSync("git", ["branch", "--list", reviewBranch], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+    assert.equal(branchList, "");
+    const baseBranchList = execFileSync("git", ["branch", "--list", "sandcastle/ticket-1"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+    assert.notEqual(baseBranchList, "");
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
 });

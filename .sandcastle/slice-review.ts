@@ -3,7 +3,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { createAgent, createDockerSandbox } from "./agent-factory.js";
 import { RunTracer, projectLogToMemory } from "./diagnostics.js";
@@ -25,6 +25,38 @@ function normalizeFindingId(summary: string): string {
     .replaceAll(/[^a-z0-9]+/gu, "-")
     .replaceAll(/^-|-$/gu, "")
     .slice(0, 64);
+}
+
+export function cleanupReviewWorktreeAndBranch(
+  worktreePath: string | null,
+  reviewBranch: string,
+  cwd?: string,
+): void {
+  const execOpts = cwd ? { cwd, stdio: "ignore" as const } : { stdio: "ignore" as const };
+  if (worktreePath) {
+    try {
+      execFileSync("git", ["worktree", "remove", "--force", worktreePath], execOpts);
+    } catch {
+      /* already removed by closeSandboxAndWorktree or locked */
+    }
+    if (existsSync(worktreePath)) {
+      try {
+        rmSync(worktreePath, { recursive: true, force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      execFileSync("git", ["worktree", "prune"], execOpts);
+    } catch {
+      /* ignore */
+    }
+  }
+  try {
+    execFileSync("git", ["branch", "-D", reviewBranch], execOpts);
+  } catch {
+    /* ignore */
+  }
 }
 
 export async function executeReviewPhase(params: {
@@ -53,6 +85,7 @@ export async function executeReviewPhase(params: {
   const safeId = ticket.id.replaceAll(/[^a-z0-9_-]/giu, "-");
   const reviewLogPath = `.sandcastle/logs/${safeId}-review-r${round}.log`;
   const reviewBranch = `sandcastle-review/${safeId}-r${round}-${Date.now()}`;
+  let reviewWorktreePath: string | null = null;
 
   try {
     await using reviewSandbox = await sandcastle.createSandbox({
@@ -60,6 +93,7 @@ export async function executeReviewPhase(params: {
       branch: reviewBranch,
       baseBranch: ticket.branch,
     });
+    reviewWorktreePath = reviewSandbox.worktreePath;
     const fullEvidence = softDiffWarning
       ? `${powEvidence}\n\n[WATCHDOG SOFT-ZONE NOTE] ${softDiffWarning}`
       : powEvidence;
@@ -167,10 +201,6 @@ export async function executeReviewPhase(params: {
     });
     return { approved, postCheckPassed: readOnlyIntact, summary: finalSummary, findings, diffSizeOnly };
   } finally {
-    try {
-      execFileSync("git", ["branch", "-D", reviewBranch], { stdio: "ignore" });
-    } catch {
-      /* ignore */
-    }
+    cleanupReviewWorktreeAndBranch(reviewWorktreePath, reviewBranch);
   }
 }

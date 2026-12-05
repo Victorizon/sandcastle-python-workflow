@@ -37,12 +37,13 @@ export function parseVerifyReport(
 ): { readonly verifySummary: string; readonly adversarialScanReport: string } {
   const metrics = parseCheckMetrics(stdout);
   const testMatch = /(\d+)\s+passed\b/u.exec(stdout);
-  const mutMatch = /Mutation score:\s*([^\r\n]+)/u.exec(stdout);
+  const mutMatch = /Mutation score:[ \t]*([^\r\n]+)/u.exec(stdout);
+  const mutText = mutMatch?.[1]?.trim();
   const parts = [
     `check.py PASSED on ${candidateSha ?? "HEAD"}`,
     testMatch?.[1] ? `${testMatch[1]} tests passed` : null,
     metrics.coveragePercent !== null ? `coverage ${metrics.coveragePercent.toFixed(2)}%` : null,
-    mutMatch?.[1] ? `mutation ${mutMatch[1].trim()}` : null,
+    mutText ? `mutation ${mutText}` : null,
   ].filter((p): p is string => p !== null);
 
   const marker = "=== Deterministic Adversarial Scan ===";
