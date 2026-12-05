@@ -202,3 +202,221 @@ test("Continuity upgrades: 2-branch host-check clash salvages clean slice solo a
     cleanup();
   }
 });
+
+test("F6+F7: mergeAndVerifyBatch runs PoW and audit in parallel, adjudicates PoW defects conditionally, and records verifiedHeadSha", async () => {
+  const { ctx, cleanup } = makeTempContext();
+  try {
+    // 1. Verified PoW + approved initial audit -> concurrent execution, 1 audit call, verifiedHeadSha returned
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let auditCalls = 0;
+    const passRes = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 1, ctx, {
+      getHeadSha: () => "sha-verified-123",
+      runMerger: async () => {},
+      runHostChecks: () => true,
+      runMergePow: async () => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 30));
+        inFlight -= 1;
+        return { status: "verified", scenarios: ["A+B"], failingEvidence: [], summary: "Combined OK" };
+      },
+      runCrossSliceAudit: async () => {
+        auditCalls += 1;
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 30));
+        inFlight -= 1;
+        return APPROVE_VERDICT;
+      },
+      rollback: () => {},
+      escalate: () => {},
+    });
+    assert.equal(maxInFlight, 2);
+    assert.equal(auditCalls, 1);
+    assert.equal(passRes.ok, true);
+    assert.equal(passRes.verifiedHeadSha, "sha-verified-123");
+
+    // 2. PoW finds defect while initial audit approved -> follow-up audit receives PoW evidence and can block batch
+    const auditPowInputs: string[] = [];
+    const defectRes = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 2, ctx, {
+      getHeadSha: () => "sha-pre",
+      runMerger: async () => {},
+      runHostChecks: () => false, // causes solo fallback after batch audit rejects to fail too -> ok: false
+      runMergePow: async () => ({
+        status: "defect_found",
+        scenarios: ["A+B interaction"],
+        failingEvidence: ["Combined discount overflows cap"],
+        summary: "Cross-slice defect found",
+      }),
+      runCrossSliceAudit: async (_pre, _tickets, powEvidence) => {
+        auditPowInputs.push(powEvidence);
+        return auditPowInputs.length === 1 ? APPROVE_VERDICT : REJECT_VERDICT;
+      },
+      rollback: () => {},
+      escalate: () => {},
+    });
+    assert.equal(defectRes.ok, false);
+    assert.equal(defectRes.verifiedHeadSha, undefined);
+
+    // Same PoW defect scenario with passing hostChecks on solo fallback -> triggers 2nd adjudication audit
+    auditPowInputs.length = 0;
+    const adjRes = await mergeAndVerifyBatch([TICKET_A, TICKET_B], 3, ctx, {
+      getHeadSha: () => "sha-salvaged-1",
+      runMerger: async () => {},
+      runHostChecks: () => true,
+      runMergePow: async () => ({
+        status: "defect_found",
+        scenarios: ["A+B interaction"],
+        failingEvidence: ["Combined discount overflows cap"],
+        summary: "Cross-slice defect found",
+      }),
+      runCrossSliceAudit: async (_pre, _tickets, powEvidence) => {
+        auditPowInputs.push(powEvidence);
+        return auditPowInputs.length === 1 ? APPROVE_VERDICT : REJECT_VERDICT;
+      },
+      rollback: () => {},
+      escalate: () => {},
+    });
+    assert.equal(auditPowInputs.length, 2);
+    assert.match(auditPowInputs[1] ?? "", /Status: defect_found/u);
+    assert.match(auditPowInputs[1] ?? "", /Combined discount overflows cap/u);
+    assert.equal(adjRes.ok, true);
+    assert.deepEqual(adjRes.shippedIds, ["SLICE-1"]);
+    assert.equal(adjRes.verifiedHeadSha, "sha-salvaged-1");
+
+    // 3. Initial audit already rejected + PoW defect_found -> no redundant 2nd audit call
+    let preRejectedCalls = 0;
+    await mergeAndVerifyBatch([TICKET_A, TICKET_B], 4, ctx, {
+      getHeadSha: () => "sha-0",
+      runMerger: async () => {},
+      runHostChecks: () => true,
+      runMergePow: async () => ({
+        status: "defect_found",
+        scenarios: ["A+B"],
+        failingEvidence: ["Clash"],
+        summary: "Defect",
+      }),
+      runCrossSliceAudit: async () => {
+        preRejectedCalls += 1;
+        return REJECT_VERDICT;
+      },
+      rollback: () => {},
+      escalate: () => {},
+    });
+    assert.equal(preRejectedCalls, 1);
+  } finally {
+    cleanup();
+  }
+});
+
+test("F6 regression: mergeAndVerifyBatch rolls back to preMergeSha when runCrossSliceAudit or follow-up audit throws", async () => {
+  const { ctx, cleanup, readSpans } = makeTempContext();
+  try {
+    // (a) Initial parallel runCrossSliceAudit throws after runMerger + runHostChecks succeeded -> rollback + rethrow
+    let currentHead = "sha-pre-initial-throw";
+    const rollbacks: string[] = [];
+    await assert.rejects(
+      () =>
+        mergeAndVerifyBatch([TICKET_A, TICKET_B], 10, ctx, {
+          getHeadSha: () => currentHead,
+          runMerger: async () => {
+            currentHead = "sha-merged-unverified";
+          },
+          runHostChecks: () => true,
+          runMergePow: async () => null,
+          runCrossSliceAudit: async () => {
+            throw new Error("transient worktree/docker failure");
+          },
+          rollback: (sha) => {
+            rollbacks.push(sha);
+            currentHead = sha;
+          },
+          escalate: () => {
+            assert.fail("escalate should not be called when post-merge audit crashes and rethrows");
+          },
+        }),
+      /transient worktree\/docker failure/u,
+    );
+    assert.deepEqual(rollbacks, ["sha-pre-initial-throw"]);
+    assert.equal(currentHead, "sha-pre-initial-throw");
+
+    // (b) Follow-up runCrossSliceAudit (triggered by PoW defect_found) throws -> rollback + rethrow
+    currentHead = "sha-pre-followup-throw";
+    rollbacks.length = 0;
+    let auditAttempt = 0;
+    await assert.rejects(
+      () =>
+        mergeAndVerifyBatch([TICKET_A, TICKET_B], 11, ctx, {
+          getHeadSha: () => currentHead,
+          runMerger: async () => {
+            currentHead = "sha-merged-followup";
+          },
+          runHostChecks: () => true,
+          runMergePow: async () => ({
+            status: "defect_found",
+            scenarios: ["A+B interaction"],
+            failingEvidence: ["Combined state mismatch"],
+            summary: "Cross-slice defect found",
+          }),
+          runCrossSliceAudit: async () => {
+            auditAttempt += 1;
+            if (auditAttempt === 1) return APPROVE_VERDICT;
+            throw new Error("follow-up audit container crashed");
+          },
+          rollback: (sha) => {
+            rollbacks.push(sha);
+            currentHead = sha;
+          },
+          escalate: () => {
+            assert.fail("escalate should not be called when follow-up audit crashes and rethrows");
+          },
+        }),
+      /follow-up audit container crashed/u,
+    );
+    assert.equal(auditAttempt, 2);
+    assert.deepEqual(rollbacks, ["sha-pre-followup-throw"]);
+    assert.equal(currentHead, "sha-pre-followup-throw");
+
+    // (c) runMergePow throws inside Promise.all -> rollback + rethrow
+    currentHead = "sha-pre-pow-throw";
+    rollbacks.length = 0;
+    await assert.rejects(
+      () =>
+        mergeAndVerifyBatch([TICKET_A, TICKET_B], 12, ctx, {
+          getHeadSha: () => currentHead,
+          runMerger: async () => {
+            currentHead = "sha-merged-pow";
+          },
+          runHostChecks: () => true,
+          runMergePow: async () => {
+            throw new Error("merge PoW runner crashed");
+          },
+          runCrossSliceAudit: async () => APPROVE_VERDICT,
+          rollback: (sha) => {
+            rollbacks.push(sha);
+            currentHead = sha;
+          },
+          escalate: () => {},
+        }),
+      /merge PoW runner crashed/u,
+    );
+    assert.deepEqual(rollbacks, ["sha-pre-pow-throw"]);
+    assert.equal(currentHead, "sha-pre-pow-throw");
+
+    const spans = readSpans();
+    assert.ok(
+      spans.some(
+        (s) =>
+          s.cycle === 10 &&
+          s.phase === "post_merge_audit" &&
+          s.outcome === "rollback" &&
+          (s.detail ?? "").includes("sha-pre"),
+      ),
+    );
+    assert.ok(spans.some((s) => s.cycle === 11 && s.phase === "post_merge_audit" && s.outcome === "rollback"));
+    assert.ok(spans.some((s) => s.cycle === 12 && s.phase === "post_merge_audit" && s.outcome === "rollback"));
+  } finally {
+    cleanup();
+  }
+});

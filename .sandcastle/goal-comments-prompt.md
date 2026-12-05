@@ -8,20 +8,26 @@ Add concise inline code comments explaining **non-obvious design, business, or f
 
 <goal-diff-stat>
 
-!`git diff --stat {{BASE_REF}}..HEAD`
+{{DIFF_STAT}}
 
 </goal-diff-stat>
 
 <goal-commits>
 
-!`git log --oneline {{BASE_REF}}..HEAD`
+{{COMMITS_SUMMARY}}
 
 </goal-commits>
 
+<changed-code-diff>
+
+{{CHANGED_DIFF}}
+
+</changed-code-diff>
+
 # STRICT RULES (COMMENT-ONLY — ZERO BEHAVIOR CHANGES)
 
-1. **Comments ONLY:** Add short, high-signal `# ...` comments (1–2 lines each) explaining **why** a non-obvious rule, boundary, fallback, or invariant exists (e.g., `# Fail closed on unknown risk tier per ADR-0002 to prevent silent auto-approval`).
+1. **Comments ONLY:** Add short, high-signal `# ...` comments (1–2 lines each) explaining **why** a non-obvious rule, boundary, fallback, or invariant exists (e.g., `# Fail closed on unknown risk tier per ADR-0002 to prevent silent auto-approval`). Keep every modified line `<= 100` characters to satisfy Ruff formatting.
 2. **NEVER narrate obvious syntax** (e.g., never write `# Loop over items` or `# Return result`).
-3. **ZERO executable code changes:** Do NOT alter logic, variable names, imports, formatting, tests, fixtures, or harness files.
-4. **Verify mechanically:** Run `python scripts/check.py` before committing. If anything fails, revert your edit immediately.
-5. Commit your comments with message `RALPH: Goal Closeout - add concise decision comments ({{GOAL_ID}})` and output `<promise>COMPLETE</promise>`.
+3. **ZERO executable code changes:** Do NOT alter logic, variable names, imports, docstrings/AST, formatting, tests, fixtures, or harness files.
+4. **Do NOT run `scripts/check.py`, `pytest`, `git add`, or `git commit` inside the container.** The host orchestrator mechanically verifies AST parity, runs `scripts/check.py` + `scripts/test_guard.py`, and commits cleanly after you exit.
+5. Once your comment edits are saved to disk, immediately output `<promise>COMPLETE</promise>`.

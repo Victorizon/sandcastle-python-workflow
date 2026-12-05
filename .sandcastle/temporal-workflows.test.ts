@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -8,6 +9,7 @@ import { TestWorkflowEnvironment } from "@temporalio/testing";
 import { Worker } from "@temporalio/worker";
 import { writeAttentionFile } from "./notify-operator.js";
 import { assessStrategicRisk } from "./preflight.js";
+import { createSandcastleActivities } from "./temporal-activities.js";
 import {
   classifyStopDeterministically,
   enforceStrategistSafety,
@@ -912,5 +914,169 @@ test("Parallel PoW + Independent Reviewer run concurrently and PoW defects block
     assert.equal(result.candidateSha, "cand-v2");
   } finally {
     await testEnv.teardown();
+  }
+});
+
+test("F7: goalWorkflow forwards verifiedHeadSha to runFinalGoalGate and clears it on merge rollback", async () => {
+  const testEnv = await TestWorkflowEnvironment.createTimeSkipping();
+  try {
+    // 1. Clean merge forwards verifiedHeadSha
+    let resolved = false;
+    let forwardedParam: { readonly verifiedHeadSha?: string | null } | undefined;
+    const worker1 = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-f7-forward",
+      workflowsPath: WORKFLOWS_PATH,
+      activities: makeStubActivities({
+        loadTrackerGraph: async () => ({
+          tickets: [{ ...TICKET_1, status: resolved ? "resolved" : "open" }],
+          readyIds: resolved ? [] : [TICKET_1.id],
+          blockedIds: [],
+          resolvedIds: resolved ? [TICKET_1.id] : [],
+          needsHumanIds: [],
+          hasCycles: false,
+        }),
+        mergeAndVerifyBatch: async ({ tickets }) => {
+          resolved = true;
+          return {
+            shippedIds: tickets.map((t) => t.id),
+            blockedIds: [],
+            rolledBack: false,
+            hostOnlyFailure: false,
+            verifiedHeadSha: "sha-verified-wave1",
+          };
+        },
+        runFinalGoalGate: async (params) => {
+          forwardedParam = params;
+          return { passed: true, summary: "Deduped" };
+        },
+      }),
+    });
+    const res1 = await worker1.runUntil(
+      testEnv.client.workflow.execute(goalWorkflow, {
+        taskQueue: "test-f7-forward",
+        workflowId: "goal-f7-forward",
+        args: [{ goalId: "goal-f7-forward", imageName: "img", maxConcurrency: 1, maxWaves: 3 }],
+      }),
+    );
+    assert.equal(res1.outcome, "goal_complete");
+    assert.deepEqual(forwardedParam, { verifiedHeadSha: "sha-verified-wave1" });
+
+    // 2. Rollback in Wave 2 clears prior verifiedHeadSha so Wave 3 completion runs final gate without SHA
+    let waveIdx = 0;
+    let t2Resolved = false;
+    let clearedParam: { readonly verifiedHeadSha?: string | null } | undefined = { verifiedHeadSha: "sentinel" };
+    const worker2 = await Worker.create({
+      connection: testEnv.nativeConnection,
+      taskQueue: "test-f7-clear",
+      workflowsPath: WORKFLOWS_PATH,
+      activities: makeStubActivities({
+        loadTrackerGraph: async () => {
+          waveIdx += 1;
+          if (waveIdx === 1) {
+            return {
+              tickets: [TICKET_1, TICKET_2],
+              readyIds: [TICKET_1.id],
+              blockedIds: [TICKET_2.id],
+              resolvedIds: [],
+              needsHumanIds: [],
+              hasCycles: false,
+            };
+          }
+          if (waveIdx === 2) {
+            return {
+              tickets: [{ ...TICKET_1, status: "resolved" }, TICKET_2],
+              readyIds: [TICKET_2.id],
+              blockedIds: [],
+              resolvedIds: [TICKET_1.id],
+              needsHumanIds: [],
+              hasCycles: false,
+            };
+          }
+          return {
+            tickets: [
+              { ...TICKET_1, status: "resolved" },
+              { ...TICKET_2, status: t2Resolved ? "resolved" : "open" },
+            ],
+            readyIds: t2Resolved ? [] : [TICKET_2.id],
+            blockedIds: [],
+            resolvedIds: t2Resolved ? [TICKET_1.id, TICKET_2.id] : [TICKET_1.id],
+            needsHumanIds: [],
+            hasCycles: false,
+          };
+        },
+        mergeAndVerifyBatch: async ({ tickets, wave }) => {
+          if (wave === 1) {
+            return {
+              shippedIds: tickets.map((t) => t.id),
+              blockedIds: [],
+              rolledBack: false,
+              hostOnlyFailure: false,
+              verifiedHeadSha: "sha-wave1",
+            };
+          }
+          t2Resolved = true;
+          return {
+            shippedIds: [],
+            blockedIds: tickets.map((t) => t.id),
+            rolledBack: true,
+            hostOnlyFailure: true,
+            failureDetails: "Rollback clears verifiedHeadSha",
+          };
+        },
+        runFinalGoalGate: async (params) => {
+          clearedParam = params;
+          return { passed: true, summary: "Re-verified" };
+        },
+      }),
+    });
+    const res2 = await worker2.runUntil(
+      testEnv.client.workflow.execute(goalWorkflow, {
+        taskQueue: "test-f7-clear",
+        workflowId: "goal-f7-clear",
+        args: [{ goalId: "goal-f7-clear", imageName: "img", maxConcurrency: 1, maxWaves: 4 }],
+      }),
+    );
+    assert.equal(res2.outcome, "goal_complete");
+    assert.equal(clearedParam, undefined);
+  } finally {
+    await testEnv.teardown();
+  }
+});
+
+test("F7: runFinalGoalGate deduplicates only on clean HEAD matching verifiedHeadSha", async () => {
+  const activities = createSandcastleActivities();
+  const repoDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-final-gate-"));
+  const origCwd = process.cwd();
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.name", "Test Bot"], { cwd: repoDir, stdio: "pipe" });
+    writeFileSync(path.join(repoDir, "app.py"), "X = 1\n", "utf8");
+    execFileSync("git", ["add", "app.py"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
+    const headSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    process.chdir(repoDir);
+    const deduped = await activities.runFinalGoalGate({ verifiedHeadSha: headSha });
+    assert.equal(deduped.passed, true);
+    assert.match(deduped.summary, /deduplicated/u);
+
+    // Dirty tree -> must NOT deduplicate (attempts scripts/check.py which is absent in temp repo -> fails)
+    writeFileSync(path.join(repoDir, "dirty.tmp"), "dirty\n", "utf8");
+    const dirtyRes = await activities.runFinalGoalGate({ verifiedHeadSha: headSha });
+    assert.equal(dirtyRes.passed, false);
+    rmSync(path.join(repoDir, "dirty.tmp"));
+
+    // Mismatched SHA -> must NOT deduplicate
+    const mismatchRes = await activities.runFinalGoalGate({ verifiedHeadSha: "deadbeef0000" });
+    assert.equal(mismatchRes.passed, false);
+
+    // Undefined param -> must NOT deduplicate
+    const noParamRes = await activities.runFinalGoalGate();
+    assert.equal(noParamRes.passed, false);
+  } finally {
+    process.chdir(origCwd);
+    rmSync(repoDir, { recursive: true, force: true });
   }
 });

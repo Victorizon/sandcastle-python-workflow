@@ -312,3 +312,112 @@ export function validatePlannedTicketsAgainstTracker<T extends PlannedTicketCand
 
   return { valid, droppedReasons };
 }
+
+export interface DockerCliPreflightOps {
+  readonly inspectImageId: (imageName: string) => string;
+  readonly verifyCliVersion: (imageName: string, cliBin: string) => string;
+}
+
+interface PreflightCliCacheEntry {
+  readonly imageId: string;
+  readonly cliBin: string;
+  readonly versionOutput: string;
+  readonly verifiedAt: string;
+}
+
+const DEFAULT_DOCKER_CLI_OPS: DockerCliPreflightOps = {
+  inspectImageId: (imageName) =>
+    execFileSync("docker", ["image", "inspect", "--format", "{{.Id}}", imageName], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim(),
+  verifyCliVersion: (imageName, cliBin) =>
+    execFileSync("docker", ["run", "--rm", "--entrypoint", "", imageName, cliBin, "--version"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim(),
+};
+
+/**
+ * Verifies that `cliBin` is runnable inside `imageName`, caching the result in
+ * `.sandcastle/.cache/preflight-cli.json` keyed by `${imageName}::${cliBin}` and the
+ * immutable Docker image digest (`{{.Id}}`). Image rebuilds or agent switches invalidate automatically.
+ */
+export function verifyAgentCliInDockerImage(
+  imageName: string,
+  cliBin: string,
+  opts?: {
+    readonly cachePath?: string;
+    readonly useCache?: boolean;
+    readonly ops?: DockerCliPreflightOps;
+  },
+): { readonly cached: boolean; readonly imageId: string; readonly versionOutput: string } {
+  const ops = opts?.ops ?? DEFAULT_DOCKER_CLI_OPS;
+  const cachePath = opts?.cachePath ?? path.join(".sandcastle", ".cache", "preflight-cli.json");
+  const useCache = opts?.useCache ?? process.env["SANDCASTLE_PREFLIGHT_CACHE"] !== "0";
+
+  let imageId = "";
+  try {
+    imageId = ops.inspectImageId(imageName).trim();
+  } catch (err) {
+    throw new Error(
+      `Docker image \`${imageName}\` not found or unreadable (build it with \`docker build -f .sandcastle/Dockerfile -t ${imageName} .\`): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!imageId) {
+    throw new Error(`Docker image \`${imageName}\` returned an empty image ID.`);
+  }
+
+  const cacheKey = `${imageName}::${cliBin}`;
+  let cache: Record<string, PreflightCliCacheEntry> = {};
+  if (useCache && existsSync(cachePath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(cachePath, "utf8")) as unknown;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        cache = parsed as Record<string, PreflightCliCacheEntry>;
+      }
+    } catch {
+      // Corrupt cache JSON — ignore and overwrite after fresh verification
+    }
+  }
+
+  const hit = useCache ? cache[cacheKey] : undefined;
+  if (
+    hit &&
+    hit.imageId === imageId &&
+    hit.cliBin === cliBin &&
+    typeof hit.versionOutput === "string" &&
+    hit.versionOutput.trim().length > 0
+  ) {
+    return { cached: true, imageId, versionOutput: hit.versionOutput };
+  }
+
+  let versionOutput = "";
+  try {
+    versionOutput = ops.verifyCliVersion(imageName, cliBin).trim();
+  } catch (err) {
+    throw new Error(
+      `Agent CLI preflight failed inside ${imageName} (\`${cliBin} --version\`): ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  if (!versionOutput) {
+    versionOutput = `${cliBin} ok`;
+  }
+
+  if (useCache) {
+    try {
+      mkdirSync(path.dirname(cachePath), { recursive: true });
+      cache[cacheKey] = {
+        imageId,
+        cliBin,
+        versionOutput,
+        verifiedAt: new Date().toISOString(),
+      };
+      writeFileSync(cachePath, `${JSON.stringify(cache, null, 2)}\n`, "utf8");
+    } catch {
+      // Non-fatal if cache directory is read-only
+    }
+  }
+
+  return { cached: false, imageId, versionOutput };
+}

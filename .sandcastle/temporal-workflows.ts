@@ -343,6 +343,7 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
   setHandler(getGoalStateQuery, () => state);
 
   const terminalIgnoredIds = new Set<string>();
+  let lastVerifiedHeadSha: string | null = null;
   while (wave < maxWaves) {
     if (paused) {
       state = { ...state, outcome: "resumable_pause", summary: "Paused by operator signal." };
@@ -356,7 +357,9 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
       (t) => !["resolved", "wontfix", "split"].includes(t.status) && !terminalIgnoredIds.has(t.id),
     );
     if (remainingActive.length === 0) {
-      const finalGate = await activities.runFinalGoalGate();
+      const finalGate = await activities.runFinalGoalGate(
+        lastVerifiedHeadSha ? { verifiedHeadSha: lastVerifiedHeadSha } : undefined,
+      );
       state = {
         ...state, outcome: finalGate.passed ? "goal_complete" : "operator_stop",
         totalTickets: graph.tickets.length, resolvedIds: graph.resolvedIds,
@@ -424,6 +427,7 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
 
     if (readyToMerge.length > 0) {
       const mergeRes = await activities.mergeAndVerifyBatch({ tickets: readyToMerge, imageName: input.imageName, wave });
+      lastVerifiedHeadSha = !mergeRes.rolledBack && mergeRes.verifiedHeadSha ? mergeRes.verifiedHeadSha : null;
       if (mergeRes.hostOnlyFailure && mergeRes.blockedIds.length > 0) {
         const details = mergeRes.failureDetails ?? "Host post-merge check failed after Docker review passed.";
         await activities.recordHostFailureHandoff({

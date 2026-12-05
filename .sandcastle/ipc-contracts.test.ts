@@ -15,7 +15,7 @@ import test from "node:test";
 import * as sandcastle from "@ai-hero/sandcastle";
 import { parseCheckMetrics, parseVerifyReport } from "./dashboard.js";
 import { RunTracer } from "./diagnostics.js";
-import { mergeAndVerifyBatch } from "./merge-gate.js";
+import { mergeAndVerifyBatch, tryHostMergeBatch } from "./merge-gate.js";
 import {
   type TrackerTicketSnapshot,
   rollbackToCommitClean,
@@ -325,5 +325,99 @@ test("cleanupReviewWorktreeAndBranch removes dirty review worktree and review br
     assert.notEqual(baseBranchList, "");
   } finally {
     rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("F5: tryHostMergeBatch merges clean branches, resolves local_tracker tickets, and rolls back atomically on conflict", () => {
+  const initMergeRepo = (): { dir: string; t1: PlannedTicket; t2: PlannedTicket; cleanup: () => void } => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-host-merge-"));
+    mkdirSync(path.join(dir, "scripts"), { recursive: true });
+    mkdirSync(path.join(dir, ".scratch", "demo", "issues"), { recursive: true });
+    copyFileSync(path.join(REPO_ROOT, "scripts", "local_tracker.py"), path.join(dir, "scripts", "local_tracker.py"));
+    copyFileSync(
+      path.join(REPO_ROOT, "scripts", "tracker_renumber.py"),
+      path.join(dir, "scripts", "tracker_renumber.py"),
+    );
+    for (const [num, slug] of [
+      ["01", "alpha"],
+      ["02", "beta"],
+    ]) {
+      writeFileSync(
+        path.join(dir, ".scratch", "demo", "issues", `${num}-${slug}.md`),
+        `# Ticket ${num}\n\n**Status:** ready-for-agent\n**Blocked by:** None\n**Split depth:** 0\n`,
+        "utf8",
+      );
+    }
+    writeFileSync(path.join(dir, "shared.py"), "VALUE = 0\n", "utf8");
+    execFileSync("git", ["init", "-b", "main"], { cwd: dir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.name", "Test Bot"], { cwd: dir, stdio: "pipe" });
+    execFileSync("git", ["add", "."], { cwd: dir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: dir, stdio: "pipe" });
+    return {
+      dir,
+      t1: { id: "demo/01", title: "Ticket 01", branch: "sandcastle/demo-01", splitDepth: 0 },
+      t2: { id: "demo/02", title: "Ticket 02", branch: "sandcastle/demo-02", splitDepth: 0 },
+      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    };
+  };
+
+  // 1. Clean 2-branch fast-path merge + tracker resolve + .scratch commit
+  const clean = initMergeRepo();
+  try {
+    execFileSync("git", ["checkout", "-b", clean.t1.branch], { cwd: clean.dir, stdio: "pipe" });
+    writeFileSync(path.join(clean.dir, "alpha.py"), "ALPHA = 1\n", "utf8");
+    execFileSync("git", ["add", "alpha.py"], { cwd: clean.dir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "feat: alpha"], { cwd: clean.dir, stdio: "pipe" });
+
+    execFileSync("git", ["checkout", "main"], { cwd: clean.dir, stdio: "pipe" });
+    execFileSync("git", ["checkout", "-b", clean.t2.branch], { cwd: clean.dir, stdio: "pipe" });
+    writeFileSync(path.join(clean.dir, "beta.py"), "BETA = 2\n", "utf8");
+    execFileSync("git", ["add", "beta.py"], { cwd: clean.dir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "feat: beta"], { cwd: clean.dir, stdio: "pipe" });
+
+    execFileSync("git", ["checkout", "main"], { cwd: clean.dir, stdio: "pipe" });
+    const res = tryHostMergeBatch([clean.t1, clean.t2], PYTHON_BIN, clean.dir);
+    assert.equal(res.ok, true);
+    assert.equal(existsSync(path.join(clean.dir, "alpha.py")), true);
+    assert.equal(existsSync(path.join(clean.dir, "beta.py")), true);
+    const status = execFileSync("git", ["status", "--porcelain"], { cwd: clean.dir, encoding: "utf8" }).trim();
+    assert.equal(status, "");
+    const resolvedOut = execFileSync(
+      PYTHON_BIN,
+      ["scripts/local_tracker.py", "list", "--status", "resolved", "--json"],
+      { cwd: clean.dir, encoding: "utf8" },
+    );
+    const resolvedIds = (JSON.parse(resolvedOut) as { id: string }[]).map((t) => t.id);
+    assert.deepEqual(resolvedIds, ["demo/01", "demo/02"]);
+  } finally {
+    clean.cleanup();
+  }
+
+  // 2. Conflicting 2nd branch aborts merge and rolls back 1st merge atomically to preMergeSha
+  const clash = initMergeRepo();
+  try {
+    const preMergeSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: clash.dir, encoding: "utf8" }).trim();
+    execFileSync("git", ["checkout", "-b", clash.t1.branch], { cwd: clash.dir, stdio: "pipe" });
+    writeFileSync(path.join(clash.dir, "shared.py"), "VALUE = 1\n", "utf8");
+    execFileSync("git", ["add", "shared.py"], { cwd: clash.dir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "feat: shared 1"], { cwd: clash.dir, stdio: "pipe" });
+
+    execFileSync("git", ["checkout", "main"], { cwd: clash.dir, stdio: "pipe" });
+    execFileSync("git", ["checkout", "-b", clash.t2.branch], { cwd: clash.dir, stdio: "pipe" });
+    writeFileSync(path.join(clash.dir, "shared.py"), "VALUE = 2\n", "utf8");
+    execFileSync("git", ["add", "shared.py"], { cwd: clash.dir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "feat: shared 2"], { cwd: clash.dir, stdio: "pipe" });
+
+    execFileSync("git", ["checkout", "main"], { cwd: clash.dir, stdio: "pipe" });
+    const res = tryHostMergeBatch([clash.t1, clash.t2], PYTHON_BIN, clash.dir);
+    assert.equal(res.ok, false);
+    assert.ok(res.error);
+    const headAfter = execFileSync("git", ["rev-parse", "HEAD"], { cwd: clash.dir, encoding: "utf8" }).trim();
+    assert.equal(headAfter, preMergeSha);
+    assert.equal(existsSync(path.join(clash.dir, ".git", "MERGE_HEAD")), false);
+    assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: clash.dir, encoding: "utf8" }).trim(), "");
+  } finally {
+    clash.cleanup();
   }
 });

@@ -309,7 +309,13 @@ export function createSandcastleActivities(): SandcastleActivities {
         const planned = tickets.map(toPlannedTicket);
         const result = await runMergeGate(planned, wave, ctx);
         if (result.ok && result.blockedIds.length === 0) {
-          return { shippedIds: [...result.shippedIds], blockedIds: [], rolledBack: false, hostOnlyFailure: false };
+          return {
+            shippedIds: [...result.shippedIds],
+            blockedIds: [],
+            rolledBack: false,
+            hostOnlyFailure: false,
+            verifiedHeadSha: result.verifiedHeadSha,
+          };
         }
         const runtimeSignature = captureRuntimeSignature(pythonBin, imageName);
         return {
@@ -323,8 +329,29 @@ export function createSandcastleActivities(): SandcastleActivities {
       });
     },
 
-    async runFinalGoalGate(): Promise<{ passed: boolean; summary: string }> {
+    async runFinalGoalGate(params): Promise<{ passed: boolean; summary: string }> {
       heartbeat("finalGoalGate");
+      const expectedSha = params?.verifiedHeadSha?.trim();
+      if (expectedSha) {
+        try {
+          const currentHead = execFileSync("git", ["rev-parse", "HEAD"], {
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+          }).trim();
+          const dirty = execFileSync("git", ["status", "--porcelain"], {
+            encoding: "utf8",
+            stdio: ["pipe", "pipe", "pipe"],
+          }).trim();
+          if (currentHead === expectedSha && dirty.length === 0) {
+            return {
+              passed: true,
+              summary: `Final host scripts/check.py already verified at clean HEAD ${currentHead.slice(0, 12)} (deduplicated).`,
+            };
+          }
+        } catch {
+          // Fall through to full check.py if git inspection fails
+        }
+      }
       try {
         execFileSync(pythonBin, ["scripts/check.py"], { stdio: "inherit" });
         return { passed: true, summary: "Final host scripts/check.py PASSED." };

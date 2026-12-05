@@ -171,6 +171,7 @@ export interface MergeBatchResult {
   readonly blockedIds: readonly string[];
   readonly rolledBack: boolean;
   readonly hostOnlyFailure: boolean;
+  readonly verifiedHeadSha?: string;
   readonly failureDetails?: string;
   readonly runtimeSignature?: RuntimeSignature;
 }
@@ -289,7 +290,9 @@ export interface SandcastleActivities {
     imageName: string;
     wave: number;
   }): Promise<MergeBatchResult>;
-  runFinalGoalGate(): Promise<{ passed: boolean; summary: string }>;
+  runFinalGoalGate(params?: {
+    readonly verifiedHeadSha?: string | null;
+  }): Promise<{ passed: boolean; summary: string }>;
   recordHostFailureHandoff(params: {
     ticketIds: readonly string[];
     details: string;
