@@ -198,7 +198,7 @@ def _init_stub_verify_repo(
     (repo / "src" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
     runs_log = repo / ".sandcastle" / "check_runs.log"
     runs_log.parent.mkdir(parents=True, exist_ok=True)
-    (repo / ".gitignore").write_text(".sandcastle/\n", encoding="utf-8")
+    (repo / ".gitignore").write_text(".sandcastle/\n.coverage*\n", encoding="utf-8")
     (repo / "scripts" / "check.py").write_text(
         "import sys\n"
         "from pathlib import Path\n"
@@ -225,6 +225,8 @@ def test_verify_layer_3_cache_hits_invalidates_and_recovers(
 ) -> None:
     repo, runs_log = _init_stub_verify_repo(tmp_path)
     cache_path = repo / ".sandcastle" / ".cache" / "verify-check-cache.json"
+    monkeypatch.delenv("COVERAGE_PROCESS_START", raising=False)
+    monkeypatch.delenv("HYPOTHESIS_PROFILE", raising=False)
 
     # 1. Cold run executes check.py once and writes cache
     ok1, detail1 = verify_mod.check_layer_3(use_cache=True, root=repo, cache_path=cache_path)
@@ -309,7 +311,7 @@ def test_verify_layer_3_cache_invalidates_on_runtime_env_and_gitignored_files(
 ) -> None:
     repo, runs_log = _init_stub_verify_repo(tmp_path / "ignored_env")
     (repo / ".gitignore").write_text(
-        ".sandcastle/\n*_local.py\nruff.toml\n",
+        ".sandcastle/\n.coverage*\n*_local.py\nruff.toml\n",
         encoding="utf-8",
     )
     subprocess.run(["git", "add", ".gitignore"], cwd=repo, check=True, capture_output=True)
