@@ -144,10 +144,13 @@ export function escalateTicketToHuman(
 }
 
 export function parseVerdict(stdout: string): z.infer<typeof VerdictSchema> | null {
-  const match = /<verdict>([\s\S]*?)<\/verdict>/u.exec(stdout);
-  if (!match?.[1]) return null;
+  const xmlMatch = /<verdict>([\s\S]*?)<\/verdict>/u.exec(stdout);
+  const fenceMatch = /```verdict\s*\r?\n([\s\S]*?)```/u.exec(stdout);
+  const raw = (xmlMatch?.[1] ?? fenceMatch?.[1])?.trim();
+  if (!raw) return null;
+  const unwrapped = raw.replace(/^```(?:json)?\s*\r?\n/u, "").replace(/\r?\n```$/u, "").trim();
   try {
-    const parsed = VerdictSchema.safeParse(JSON.parse(match[1].trim()));
+    const parsed = VerdictSchema.safeParse(JSON.parse(unwrapped));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;

@@ -64,6 +64,11 @@ test("parseVerdict handles valid verdicts, surrounding prose, malformed JSON, an
     parseVerdict('<verdict>{"approved":true,"severity":"invalid","summary":"x","blockingIssues":[]}</verdict>'),
     null,
   );
+  const fenced = parseVerdict(
+    'Summary above.\n```verdict\n{"approved":true,"severity":"minor","summary":"Fenced ok","blockingIssues":[]}\n```\n',
+  );
+  assert.equal(fenced?.approved, true);
+  assert.equal(fenced?.summary, "Fenced ok");
 });
 
 test("mergeAndVerifyBatch rolls back atomically on Merger crash, host gate failure, and cross-slice audit reject", async () => {
