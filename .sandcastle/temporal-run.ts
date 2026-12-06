@@ -26,7 +26,12 @@ import {
   writeImprovementBacklog,
 } from "./telemetry-trends.js";
 import { writePmHtmlReport } from "./pm-report.js";
-import { REPO_MUTATION_LOCK, acquireRunLock, assertCleanGitWorktree } from "./preflight.js";
+import {
+  REPO_MUTATION_LOCK,
+  acquireRunLock,
+  assertCleanGitWorktree,
+  verifyAgentCliInDockerImage,
+} from "./preflight.js";
 import { normalizeRepoCwd, resolvePythonBin } from "./resilience.js";
 import { createSandcastleActivities } from "./temporal-activities.js";
 import { type GoalStateSnapshot, TEMPORAL_TASK_QUEUE } from "./temporal-types.js";
@@ -61,13 +66,7 @@ function runPreflightChecks(pythonBin: string, imageName: string): void {
     throw new Error("Docker daemon is not reachable. Start Docker Desktop with WSL2 integration.");
   }
   const cliBin = agentKind === "claude" ? "claude" : "codex";
-  try {
-    execFileSync("docker", ["run", "--rm", "--entrypoint", "", imageName, cliBin, "--version"], { stdio: "pipe" });
-  } catch (err) {
-    throw new Error(
-      `Agent CLI preflight failed inside ${imageName} (\`${cliBin} --version\`): ${err instanceof Error ? err.message : String(err)}`,
-    );
-  }
+  verifyAgentCliInDockerImage(imageName, cliBin);
   assertCleanGitWorktree();
   try {
     execFileSync(pythonBin, ["scripts/local_tracker.py", "check-cycles"], { stdio: "pipe" });
@@ -109,7 +108,7 @@ async function ensureLocalTemporalServer(address: string): Promise<ChildProcess 
     );
   });
 
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 100; i++) {
     if (child.exitCode !== null) {
       throw new Error(
         `temporal server exited early (code ${child.exitCode}). Ensure \`temporal\` CLI is installed: curl -sSf https://temporal.download/cli.sh | sh`,
@@ -119,7 +118,7 @@ async function ensureLocalTemporalServer(address: string): Promise<ChildProcess 
       console.log("Local Temporal server ready (Workflows UI: http://localhost:8233/namespaces/default/workflows).");
       return child;
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 150));
   }
   child.kill();
   throw new Error(`Timed out waiting for local Temporal server on ${address}.`);

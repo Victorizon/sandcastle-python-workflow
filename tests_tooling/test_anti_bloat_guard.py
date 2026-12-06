@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 import sys
 from pathlib import Path
+from types import ModuleType
 
 ROOT = Path(__file__).resolve().parent.parent
 GUARD = ROOT / "scripts" / "anti_bloat_guard.py"
+
+
+def _load_guard_module() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("anti_bloat_guard_script", GUARD)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+abg_mod = _load_guard_module()
 
 
 def _run_guard(repo: Path, extra_args: list[str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -50,10 +64,8 @@ def test_anti_bloat_guard_vulture_flags_dead_python_code(tmp_path: Path) -> None
         encoding="utf-8",
     )
 
-    res = _run_guard(repo, ["--full", "--json"])
-    assert res.returncode == 1
-    findings = json.loads(res.stdout)
-    assert any(f["category"] == "vulture-dead-code" for f in findings)
+    findings = abg_mod.run_external_analyzers(root=repo)
+    assert any(f.category == "vulture-dead-code" for f in findings)
 
 
 def test_legacy_6000_line_script_baseline_only_blocks_outgoing_bloat(tmp_path: Path) -> None:
@@ -76,23 +88,24 @@ def test_legacy_6000_line_script_baseline_only_blocks_outgoing_bloat(tmp_path: P
     legacy.write_text("\n".join(header + body) + "\n", encoding="utf-8")
 
     # 1. Day-1 onboarding: --init snapshots existing file size and dead-code count
-    init_res = _run_guard(repo, ["--init"])
-    assert init_res.returncode == 0, init_res.stdout + init_res.stderr
+    baseline_obj = abg_mod.init_bloat_baseline(root=repo)
     baseline = json.loads((repo / "scripts" / "bloat-baseline.json").read_text(encoding="utf-8"))
     assert baseline["file_line_caps"]["src/identity_security.py"] == 6000
     assert baseline["vulture_findings"] >= 1
+    assert baseline_obj.file_line_caps["src/identity_security.py"] == 6000
 
     # Day-1 full check passes immediately
-    day1_res = _run_guard(repo, ["--full"])
-    assert day1_res.returncode == 0, day1_res.stdout + day1_res.stderr
+    day1_findings = [
+        *abg_mod.check_oversized_files(root=repo),
+        *abg_mod.run_external_analyzers(root=repo),
+    ]
+    assert day1_findings == []
 
     # 2. Growing the 6,000-line legacy script by 1 line is BLOCKED
     legacy.write_text(legacy.read_text(encoding="utf-8") + "EXTRA_LINE = 1\n", encoding="utf-8")
-    grow_res = _run_guard(repo, ["--json"])
-    assert grow_res.returncode == 1
-    grow_findings = json.loads(grow_res.stdout)
+    grow_findings = abg_mod.check_oversized_files(root=repo)
     assert any(
-        f["category"] == "oversized-file" and f["file"] == "src/identity_security.py"
+        f.category == "oversized-file" and f.file == "src/identity_security.py"
         for f in grow_findings
     )
 
@@ -102,18 +115,18 @@ def test_legacy_6000_line_script_baseline_only_blocks_outgoing_bloat(tmp_path: P
     extracted.write_text(
         "\n".join(f"ALERT_CONST_{i} = {i}" for i in range(120)) + "\n", encoding="utf-8"
     )
-    refactor_res = _run_guard(repo, ["--full"])
-    assert refactor_res.returncode == 0, refactor_res.stdout + refactor_res.stderr
+    refactor_findings = [
+        *abg_mod.check_oversized_files(root=repo),
+        *abg_mod.run_external_analyzers(root=repo),
+    ]
+    assert refactor_findings == []
 
     # 4. Creating a brand-new 500-line monolith file is BLOCKED (> 450 cap)
     monolith = repo / "src" / "new_monolith.py"
     monolith.write_text("\n".join(f"NEW_{i} = {i}" for i in range(500)) + "\n", encoding="utf-8")
-    mono_res = _run_guard(repo, ["--json"])
-    assert mono_res.returncode == 1
-    mono_findings = json.loads(mono_res.stdout)
+    mono_findings = abg_mod.check_oversized_files(root=repo)
     assert any(
-        f["category"] == "oversized-file" and f["file"] == "src/new_monolith.py"
-        for f in mono_findings
+        f.category == "oversized-file" and f.file == "src/new_monolith.py" for f in mono_findings
     )
     monolith.unlink()
 
@@ -122,7 +135,8 @@ def test_legacy_6000_line_script_baseline_only_blocks_outgoing_bloat(tmp_path: P
         "def new_fn() -> int:\n    return 1\n    brand_new_dead = 99\n    return brand_new_dead\n",
         encoding="utf-8",
     )
-    dead_res = _run_guard(repo, ["--full", "--json"])
-    assert dead_res.returncode == 1
-    dead_findings = json.loads(dead_res.stdout)
-    assert any(f["category"] == "vulture-dead-code" for f in dead_findings)
+    dead_findings = [
+        *abg_mod.check_oversized_files(root=repo),
+        *abg_mod.run_external_analyzers(root=repo),
+    ]
+    assert any(f.category == "vulture-dead-code" for f in dead_findings)

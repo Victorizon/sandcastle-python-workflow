@@ -6,14 +6,14 @@
  *
  * Performs two bounded, fail-safe closeout tasks:
  *   1. Concise Decision-Comments Pass: adds short "why, not what" comments to changed code,
- *      re-runs `scripts/check.py` + `scripts/test_guard.py`, and rolls back atomically on any failure.
+ *      re-runs `ruff format --check` + `scripts/ratchet.py` + `scripts/test_guard.py`, and rolls back atomically on any failure.
  *   2. Extensive PM Delivery Report: generates a plain-English Markdown + styled offline HTML
  *      report (with 1-click Jira markup) detailing what was built, key decisions, verification
  *      proof, known limitations, and project accounting.
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import * as sandcastle from "@ai-hero/sandcastle";
@@ -90,9 +90,13 @@ export function renderDeliveryReportMarkdown(params: {
   return lines.join("\n");
 }
 
-function tryExec(cmd: string, args: readonly string[]): string {
+function tryExec(cmd: string, args: readonly string[], cwd = process.cwd()): string {
   try {
-    return execFileSync(cmd, [...args], { encoding: "utf8", stdio: ["pipe", "pipe", "pipe"] }).trim();
+    return execFileSync(cmd, [...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    }).trim();
   } catch {
     return "";
   }
@@ -114,44 +118,136 @@ export interface GoalCloseoutResult {
   readonly htmlReportPath: string | null;
 }
 
+function listChangedFilesSince(baseSha: string, cwd = process.cwd()): string[] {
+  const tracked = execFileSync("git", ["diff", "--name-only", baseSha], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+    .split(/\r?\n/u)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const untracked = execFileSync("git", ["ls-files", "--others", "--exclude-standard"], {
+    cwd,
+    encoding: "utf8",
+    stdio: ["pipe", "pipe", "pipe"],
+  })
+    .split(/\r?\n/u)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return [...new Set([...tracked, ...untracked])];
+}
+
 /**
- * Mechanically verifies that a commit range (`baseSha..HEAD`) contains ZERO executable
- * Python AST changes (comments/whitespace only). Returns `{ ok: false }` if any `.py`
- * file changed AST or if any non-`.py` file was modified.
+ * Mechanically verifies that changes since `baseSha` (committed, staged, unstaged, and untracked)
+ * contain ZERO executable Python AST changes (comments/whitespace only). Returns `{ ok: false }` if
+ * any `.py` file changed AST, was added/deleted, or if any non-`.py` file was modified.
  */
 export function verifyCommentOnlyDiff(
   baseSha: string,
   pythonBin: string,
   cwd = process.cwd(),
-): { readonly ok: boolean; readonly detail: string } {
-  const changed = execFileSync("git", ["diff", "--name-only", `${baseSha}..HEAD`], {
-    cwd,
-    encoding: "utf8",
-  })
-    .split(/\r?\n/u)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (changed.length === 0) return { ok: true, detail: "no changes" };
+): { readonly ok: boolean; readonly detail: string; readonly changedCount: number } {
+  const changed = listChangedFilesSince(baseSha, cwd);
+  if (changed.length === 0) return { ok: true, detail: "no changes", changedCount: 0 };
   const nonPy = changed.filter((f) => !f.endsWith(".py"));
   if (nonPy.length > 0) {
-    return { ok: false, detail: `non-Python file(s) modified: ${nonPy.join(", ")}` };
+    return {
+      ok: false,
+      detail: `non-Python file(s) modified: ${nonPy.join(", ")}`,
+      changedCount: changed.length,
+    };
   }
   const pyScript = [
-    "import ast, subprocess, sys",
+    "import ast, os, subprocess, sys",
     "base = sys.argv[1]",
     "for rel in sys.argv[2:]:",
-    "    before = subprocess.check_output(['git', 'show', f'{base}:{rel}'], text=True)",
-    "    after = open(rel, encoding='utf-8').read()",
+    "    if not os.path.exists(rel):",
+    "        print(f'File deleted in {rel}')",
+    "        sys.exit(1)",
+    "    try:",
+    "        before = subprocess.check_output(['git', 'show', f'{base}:{rel}'], text=True, encoding='utf-8', stderr=subprocess.DEVNULL)",
+    "    except subprocess.CalledProcessError:",
+    "        print(f'New untracked Python file {rel}')",
+    "        sys.exit(1)",
+    "    with open(rel, encoding='utf-8') as f:",
+    "        after = f.read()",
     "    if ast.dump(ast.parse(before), include_attributes=False) != ast.dump(ast.parse(after), include_attributes=False):",
     "        print(f'AST changed in {rel}')",
     "        sys.exit(1)",
   ].join("\n");
   try {
     execFileSync(pythonBin, ["-c", pyScript, baseSha, ...changed], { cwd, encoding: "utf8" });
-    return { ok: true, detail: `${changed.length} Python file(s) verified comment-only via AST` };
+    return {
+      ok: true,
+      detail: `${changed.length} Python file(s) verified comment-only via AST`,
+      changedCount: changed.length,
+    };
   } catch (err) {
-    return { ok: false, detail: err instanceof Error ? err.message : String(err) };
+    return {
+      ok: false,
+      detail: err instanceof Error ? err.message : String(err),
+      changedCount: changed.length,
+    };
   }
+}
+
+export function commitCommentChanges(
+  goalId: string,
+  changedFiles: readonly string[],
+  cwd = process.cwd(),
+): void {
+  if (changedFiles.length === 0) return;
+  if (!tryExec("git", ["status", "--porcelain"], cwd)) return;
+  const origBranch = tryExec("git", ["symbolic-ref", "--short", "HEAD"], cwd);
+  const commitMsg = `RALPH: Goal Closeout - add concise decision comments (${goalId})`;
+
+  if (origBranch === "main" || origBranch === "master") {
+    const slug = goalId.toLowerCase().replaceAll(/[^a-z0-9-]+/gu, "-") || "goal";
+    const tempBranch = `sandcastle-closeout/${slug}-${Date.now()}`;
+    try {
+      execFileSync("git", ["checkout", "-b", tempBranch], { cwd, stdio: "inherit" });
+      execFileSync("git", ["add", "--", ...changedFiles], { cwd, stdio: "inherit" });
+      execFileSync("git", ["commit", "-m", commitMsg], { cwd, stdio: "inherit" });
+      execFileSync("git", ["checkout", origBranch], { cwd, stdio: "inherit" });
+      execFileSync("git", ["merge", "--no-ff", "--no-edit", tempBranch], { cwd, stdio: "inherit" });
+      execFileSync("git", ["branch", "-D", tempBranch], { cwd, stdio: "inherit" });
+    } catch (err) {
+      try {
+        execFileSync("git", ["merge", "--abort"], { cwd, stdio: "ignore" });
+      } catch {
+        /* ignore */
+      }
+      try {
+        execFileSync("git", ["checkout", "-f", origBranch], { cwd, stdio: "ignore" });
+      } catch {
+        /* ignore */
+      }
+      try {
+        execFileSync("git", ["branch", "-D", tempBranch], { cwd, stdio: "ignore" });
+      } catch {
+        /* ignore */
+      }
+      throw err;
+    }
+    return;
+  }
+
+  execFileSync("git", ["add", "--", ...changedFiles], { cwd, stdio: "inherit" });
+  execFileSync("git", ["commit", "-m", commitMsg], { cwd, stdio: "inherit" });
+}
+
+function formatTraceDetailsForReport(traceFile: string | null): string {
+  if (!traceFile) return "(no trace spans recorded)";
+  const spans = loadTraceSpans(traceFile);
+  if (spans.length === 0) return "(no trace spans recorded)";
+  const lines = spans.map((s) => {
+    const slice = s.sliceId ? ` [${s.sliceId}]` : "";
+    const sec = (s.durationMs / 1000).toFixed(1);
+    return `- c${s.cycle} ${s.phase}${slice}: ${s.outcome.toUpperCase()} (${sec}s) — ${s.detail ?? "(no detail)"}`;
+  });
+  const text = lines.join("\n");
+  return text.length > 6000 ? `${text.slice(0, 6000)}\n... (truncated)` : text;
 }
 
 export async function runGoalCloseout(params: {
@@ -167,35 +263,66 @@ export async function runGoalCloseout(params: {
   const baseRef = params.baseRef ?? resolveDefaultBaseRef();
   let commentsApplied = false;
 
-  // Step 1: Bounded decision-comments pass with atomic rollback if any gate fails
+  const commitsSummary = tryExec("git", ["log", "--oneline", `${baseRef}..HEAD`]) || "(no commits in range)";
+  const diffStat = tryExec("git", ["diff", "--stat", `${baseRef}..HEAD`]) || "(no diff stat)";
+
+  // Step 1: Bounded decision-comments pass with AST-first verification & atomic rollback
   if (!params.skipComments) {
     const preCommentSha = tryExec("git", ["rev-parse", "HEAD"]);
-    console.log(`\n=== Goal Closeout (1/2): Concise Decision-Comments Pass (${params.goalId}) ===`);
-    try {
-      await sandcastle.run({
-        sandbox: createDockerSandbox(imageName),
-        name: `Goal Closeout Comments (${params.goalId})`,
-        branchStrategy: { type: "head" },
-        agent: createAgent("medium", undefined, { captureSessions: false }),
-        promptFile: "./.sandcastle/goal-comments-prompt.md",
-        promptArgs: { GOAL_ID: params.goalId, BASE_REF: baseRef },
-        maxIterations: 2,
-      });
-      execFileSync(pythonBin, ["scripts/check.py"], { stdio: "inherit" });
-      if (preCommentSha) {
-        execFileSync(pythonBin, ["scripts/test_guard.py", "--base", preCommentSha], { stdio: "inherit" });
+    const baseFullSha = tryExec("git", ["rev-parse", baseRef]);
+    const pyDiffFiles =
+      tryExec("git", ["diff", "--name-only", `${baseRef}..HEAD`, "--", "src/"]) ||
+      tryExec("git", ["diff", "--name-only", `${baseRef}..HEAD`, "--", "*.py"]);
+    if (!preCommentSha || !pyDiffFiles || baseFullSha === preCommentSha) {
+      console.log("\n=== Goal Closeout (1/2): Skipping Decision-Comments Pass (no Python changes in range) ===");
+    } else {
+      console.log(`\n=== Goal Closeout (1/2): Concise Decision-Comments Pass (${params.goalId}) ===`);
+      const rawChangedDiff =
+        tryExec("git", ["diff", `${baseRef}..HEAD`, "--", "src/"]) ||
+        tryExec("git", ["diff", `${baseRef}..HEAD`, "--", "*.py"]);
+      const changedDiff =
+        rawChangedDiff.length > 12_000
+          ? `${rawChangedDiff.slice(0, 12_000)}\n... (truncated)`
+          : rawChangedDiff || "(no Python diff)";
+      try {
+        await sandcastle.run({
+          sandbox: createDockerSandbox(imageName),
+          name: `Goal Closeout Comments (${params.goalId})`,
+          branchStrategy: { type: "head" },
+          agent: createAgent("low", undefined, { captureSessions: false }),
+          promptFile: "./.sandcastle/goal-comments-prompt.md",
+          promptArgs: {
+            GOAL_ID: params.goalId,
+            BASE_REF: baseRef,
+            DIFF_STAT: diffStat.slice(0, 4000),
+            COMMITS_SUMMARY: commitsSummary.slice(0, 4000),
+            CHANGED_DIFF: changedDiff,
+          },
+          maxIterations: 1,
+        });
         const astCheck = verifyCommentOnlyDiff(preCommentSha, pythonBin);
         if (!astCheck.ok) {
           throw new Error(`Comment-only AST guard failed: ${astCheck.detail}`);
         }
+        if (astCheck.changedCount === 0) {
+          console.log("  Decision-comments pass made no file changes — skipping format/ratchet and commit.");
+        } else {
+          const fmtDirs = ["src", "tests", "tests_tooling", "scripts"].filter((d) => existsSync(d));
+          if (fmtDirs.length > 0) {
+            execFileSync(pythonBin, ["-m", "ruff", "format", "--check", ...fmtDirs], { stdio: "inherit" });
+          }
+          execFileSync(pythonBin, ["scripts/ratchet.py", "--check"], { stdio: "inherit" });
+          execFileSync(pythonBin, ["scripts/test_guard.py", "--base", preCommentSha], { stdio: "inherit" });
+          commitCommentChanges(params.goalId, listChangedFilesSince(preCommentSha));
+          commentsApplied = true;
+        }
+      } catch (err) {
+        console.warn(
+          `  [WARN] Decision-comments pass failed verification — rolling back cleanly:`,
+          err instanceof Error ? err.message : String(err),
+        );
+        rollbackToCommitClean(preCommentSha);
       }
-      commentsApplied = true;
-    } catch (err) {
-      console.warn(
-        `  [WARN] Decision-comments pass failed verification — rolling back cleanly:`,
-        err instanceof Error ? err.message : String(err),
-      );
-      if (preCommentSha) rollbackToCommitClean(preCommentSha);
     }
   }
 
@@ -204,26 +331,39 @@ export async function runGoalCloseout(params: {
   let htmlReportPath: string | null = null;
   if (!params.skipReport) {
     console.log(`\n=== Goal Closeout (2/2): Extensive PM Delivery Report (${params.goalId}) ===`);
-    const commitsSummary = tryExec("git", ["log", "--oneline", `${baseRef}..HEAD`]) || "(no commits in range)";
-    const diffStat = tryExec("git", ["diff", "--stat", `${baseRef}..HEAD`]) || "(no diff stat)";
+    const postCommentsCommits = tryExec("git", ["log", "--oneline", `${baseRef}..HEAD`]) || commitsSummary;
+    const postCommentsDiffStat = tryExec("git", ["diff", "--stat", `${baseRef}..HEAD`]) || diffStat;
     const trackerSummary = tryExec(pythonBin, ["scripts/local_tracker.py", "board"]) || "(no local tracker board)";
-    const latestTrace = resolveLatestTraceFile(path.join(process.cwd(), ".sandcastle", "logs"));
+    const envTrace = process.env["SANDCASTLE_TRACE_FILE"]?.trim();
+    const latestTrace =
+      envTrace && existsSync(envTrace)
+        ? envTrace
+        : resolveLatestTraceFile(path.join(process.cwd(), ".sandcastle", "logs"));
     const accountingText = latestTrace ? formatAccountingReport(latestTrace, loadTraceSpans(latestTrace)) : "";
+    const rawCodeDiff =
+      tryExec("git", ["diff", `${baseRef}..HEAD`, "--", "src/"]) ||
+      tryExec("git", ["diff", `${baseRef}..HEAD`, "--", "*.py"]) ||
+      "(no code diff in range)";
+    const codeDiff =
+      rawCodeDiff.length > 8000 ? `${rawCodeDiff.slice(0, 8000)}\n... (truncated)` : rawCodeDiff;
 
     const reportRun = await withTransientRetry(
       () =>
         sandcastle.run({
           sandbox: createDockerSandbox(imageName),
           name: `PM Delivery Report (${params.goalId})`,
-          agent: createAgent("high", undefined, { captureSessions: false }),
+          agent: createAgent("low", undefined, { captureSessions: false }),
           promptFile: "./.sandcastle/goal-closeout-prompt.md",
           promptArgs: {
             GOAL_ID: params.goalId,
-            COMMITS_SUMMARY: commitsSummary.slice(0, 6000),
-            DIFF_STAT: diffStat.slice(0, 4000),
+            COMMITS_SUMMARY: postCommentsCommits.slice(0, 6000),
+            DIFF_STAT: postCommentsDiffStat.slice(0, 4000),
             TRACKER_SUMMARY: trackerSummary.slice(0, 4000),
             ACCOUNTING_SUMMARY: accountingText.slice(0, 3000) || "(no trace spans recorded)",
+            TRACE_DETAILS: formatTraceDetailsForReport(latestTrace),
+            CODE_DIFF: codeDiff,
           },
+          maxIterations: 1,
           output: Output.object({ tag: "delivery_report", schema: DeliveryReportSchema, maxRetries: 0 }),
         }),
       { label: `PM Delivery Report (${params.goalId})` },

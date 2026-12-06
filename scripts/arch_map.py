@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import os
 import re
 import subprocess
 import sys
@@ -46,28 +47,36 @@ class Edge:
     kind: str  # "import" | "invokes" | "prompt" | "state"
 
 
+_SKIP_WALK_DIRS: frozenset[str] = frozenset({"node_modules", "__pycache__", ".git"})
+_SKIP_SANDCASTLE_DIRS: frozenset[str] = frozenset({"logs", "worktrees", ".cache"})
+
+
 def _iter_repo_files(root: Path) -> list[Path]:
     files: list[Path] = []
-    for folder, suffix in (
-        ("src", ".py"),
-        ("scripts", ".py"),
-        (".sandcastle", ".ts"),
-        (".sandcastle", ".md"),
-        (".github/workflows", ".yml"),
-    ):
+    scan_specs: tuple[tuple[str, tuple[str, ...]], ...] = (
+        ("src", (".py",)),
+        ("scripts", (".py",)),
+        (".sandcastle", (".ts", ".md")),
+        (".github/workflows", (".yml",)),
+    )
+    for folder, suffixes in scan_specs:
         base = root / folder
         if not base.exists():
             continue
-        for p in sorted(base.rglob(f"*{suffix}")):
-            rel = p.relative_to(root).as_posix()
-            if (
-                "node_modules" in rel
-                or "__pycache__" in rel
-                or rel.startswith((".sandcastle/logs/", ".sandcastle/worktrees/"))
-                or rel.endswith(".test.ts")
-            ):
-                continue
-            files.append(p)
+        is_sandcastle = folder == ".sandcastle"
+        matched: list[Path] = []
+        for dirpath, dirnames, filenames in os.walk(base):
+            current = Path(dirpath)
+            prune = (
+                _SKIP_WALK_DIRS | _SKIP_SANDCASTLE_DIRS
+                if is_sandcastle and current == base
+                else _SKIP_WALK_DIRS
+            )
+            dirnames[:] = sorted(d for d in dirnames if d not in prune)
+            for fname in filenames:
+                if fname.endswith(suffixes) and not fname.endswith(".test.ts"):
+                    matched.append(current / fname)
+        files.extend(sorted(matched))
     pre_commit = root / ".pre-commit-config.yaml"
     if pre_commit.is_file():
         files.append(pre_commit)

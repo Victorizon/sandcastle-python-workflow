@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { createAgent, createDockerSandbox, resolveAgentKind } from "./agent-factory.js";
-import { DeliveryReportSchema, renderDeliveryReportMarkdown, verifyCommentOnlyDiff } from "./goal-closeout.js";
+import {
+  DeliveryReportSchema,
+  commitCommentChanges,
+  renderDeliveryReportMarkdown,
+  verifyCommentOnlyDiff,
+} from "./goal-closeout.js";
 import {
   buildJiraMarkup,
   renderPmHtmlReport,
@@ -14,6 +19,7 @@ import {
 import {
   acquireRunLock,
   validatePlannedTicketsAgainstTracker,
+  verifyAgentCliInDockerImage,
 } from "./preflight.js";
 import {
   computeDeterministicScore,
@@ -258,4 +264,174 @@ test("Docker pre-bake & host cache: Dockerfile uses global npm pyright, compilea
   assert.match(dockerfile, /ENV MUTATION_WORKERS="4"/u);
   assert.match(dockerfile, /ENV RUFF_CACHE_DIR="\/tmp\/sandcastle-cache\/ruff"/u);
   assert.match(dockerfile, /ENV HYPOTHESIS_STORAGE_DIRECTORY="\/tmp\/sandcastle-cache\/hypothesis"/u);
+});
+
+test("F8: verifyCommentOnlyDiff checks working-tree/untracked edits and commitCommentChanges merges cleanly on main", () => {
+  const repoDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-f8-comments-"));
+  const pythonBin = resolvePythonBin();
+  try {
+    execFileSync("git", ["init", "-b", "main"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.email", "test@example.test"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["config", "user.name", "Test Bot"], { cwd: repoDir, stdio: "pipe" });
+    writeFileSync(path.join(repoDir, "calc.py"), "def add(a: int, b: int) -> int:\n    return a + b\n", "utf8");
+    execFileSync("git", ["add", "calc.py"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "init"], { cwd: repoDir, stdio: "pipe" });
+    const baseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    // 1. Zero changes -> changedCount: 0
+    const emptyRes = verifyCommentOnlyDiff(baseSha, pythonBin, repoDir);
+    assert.equal(emptyRes.ok, true);
+    assert.equal(emptyRes.changedCount, 0);
+
+    // 2. Uncommitted working-tree comment-only edit (HEAD === baseSha) -> PASS with changedCount: 1
+    writeFileSync(
+      path.join(repoDir, "calc.py"),
+      "# Decision: pure addition\ndef add(a: int, b: int) -> int:\n    return a + b\n",
+      "utf8",
+    );
+    const workingPass = verifyCommentOnlyDiff(baseSha, pythonBin, repoDir);
+    assert.equal(workingPass.ok, true);
+    assert.equal(workingPass.changedCount, 1);
+
+    // 3. Staged AST edit (HEAD === baseSha) -> FAIL
+    writeFileSync(path.join(repoDir, "calc.py"), "def add(a: int, b: int) -> int:\n    return a - b\n", "utf8");
+    execFileSync("git", ["add", "calc.py"], { cwd: repoDir, stdio: "pipe" });
+    assert.equal(verifyCommentOnlyDiff(baseSha, pythonBin, repoDir).ok, false);
+
+    // Restore comment-only edit and verify commitCommentChanges merges cleanly on `main`
+    writeFileSync(
+      path.join(repoDir, "calc.py"),
+      "# Decision: pure addition\ndef add(a: int, b: int) -> int:\n    return a + b\n",
+      "utf8",
+    );
+    commitCommentChanges("demo-goal", ["calc.py"], repoDir);
+    assert.equal(execFileSync("git", ["symbolic-ref", "--short", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim(), "main");
+    assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoDir, encoding: "utf8" }).trim(), "");
+    assert.match(execFileSync("git", ["log", "-n", "3", "--oneline"], { cwd: repoDir, encoding: "utf8" }), /RALPH: Goal Closeout/u);
+    const postCommitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+
+    // 4. Untracked non-.py file -> FAIL
+    writeFileSync(path.join(repoDir, "notes.txt"), "stray\n", "utf8");
+    assert.equal(verifyCommentOnlyDiff(postCommitSha, pythonBin, repoDir).ok, false);
+    rmSync(path.join(repoDir, "notes.txt"));
+
+    // 5. Untracked .py file -> FAIL (not present in baseSha)
+    writeFileSync(path.join(repoDir, "extra.py"), "X = 1\n", "utf8");
+    assert.equal(verifyCommentOnlyDiff(postCommitSha, pythonBin, repoDir).ok, false);
+    rmSync(path.join(repoDir, "extra.py"));
+
+    // 6. Non-ASCII UTF-8 characters (e.g. 'あ', '—') survive `git show` even with PYTHONUTF8=0
+    writeFileSync(
+      path.join(repoDir, "calc.py"),
+      'def add(a: int, b: int) -> int:\n    """Return sum — あ."""\n    return a + b\n',
+      "utf8",
+    );
+    execFileSync("git", ["add", "calc.py"], { cwd: repoDir, stdio: "pipe" });
+    execFileSync("git", ["commit", "-m", "utf8 docstring"], { cwd: repoDir, stdio: "pipe" });
+    const utf8BaseSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir, encoding: "utf8" }).trim();
+    writeFileSync(
+      path.join(repoDir, "calc.py"),
+      '# Decision: UTF-8 safe — あ\ndef add(a: int, b: int) -> int:\n    """Return sum — あ."""\n    return a + b\n',
+      "utf8",
+    );
+    const prevUtf8 = process.env["PYTHONUTF8"];
+    process.env["PYTHONUTF8"] = "0";
+    try {
+      const utf8Res = verifyCommentOnlyDiff(utf8BaseSha, pythonBin, repoDir);
+      assert.equal(utf8Res.ok, true);
+      assert.equal(utf8Res.changedCount, 1);
+    } finally {
+      if (prevUtf8 === undefined) delete process.env["PYTHONUTF8"];
+      else process.env["PYTHONUTF8"] = prevUtf8;
+    }
+  } finally {
+    rmSync(repoDir, { recursive: true, force: true });
+  }
+});
+
+test("F9: verifyAgentCliInDockerImage caches per imageId+cliBin, invalidates on rebuild/switch, and recovers from corrupt JSON", () => {
+  const tmpDir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-f9-cache-"));
+  const cachePath = path.join(tmpDir, "preflight-cli.json");
+  try {
+    let imageId = "sha256:image-v1";
+    let versionCalls = 0;
+    const ops = {
+      inspectImageId: () => imageId,
+      verifyCliVersion: (_img: string, cli: string) => {
+        versionCalls += 1;
+        return `${cli} 1.0.0`;
+      },
+    };
+
+    // 1. Cold miss -> invokes verifyCliVersion and writes cache
+    const first = verifyAgentCliInDockerImage("sandcastle:python-codex", "claude", { cachePath, ops });
+    assert.equal(first.cached, false);
+    assert.equal(versionCalls, 1);
+
+    // 2. Warm hit -> skips verifyCliVersion
+    const second = verifyAgentCliInDockerImage("sandcastle:python-codex", "claude", { cachePath, ops });
+    assert.equal(second.cached, true);
+    assert.equal(versionCalls, 1);
+
+    // 3. Agent switch (claude -> codex) -> cache miss
+    const codexRes = verifyAgentCliInDockerImage("sandcastle:python-codex", "codex", { cachePath, ops });
+    assert.equal(codexRes.cached, false);
+    assert.equal(versionCalls, 2);
+
+    // 4. Image rebuild (digest changes) -> invalidates cache
+    imageId = "sha256:image-v2";
+    const rebuilt = verifyAgentCliInDockerImage("sandcastle:python-codex", "claude", { cachePath, ops });
+    assert.equal(rebuilt.cached, false);
+    assert.equal(rebuilt.imageId, "sha256:image-v2");
+    assert.equal(versionCalls, 3);
+
+    // 5. Corrupt JSON cache recovers cleanly
+    writeFileSync(cachePath, "{not valid json", "utf8");
+    const recovered = verifyAgentCliInDockerImage("sandcastle:python-codex", "claude", { cachePath, ops });
+    assert.equal(recovered.cached, false);
+    assert.equal(versionCalls, 4);
+
+    // 6. SANDCASTLE_PREFLIGHT_CACHE=0 bypasses cache
+    const bypassed = verifyAgentCliInDockerImage("sandcastle:python-codex", "claude", {
+      cachePath,
+      useCache: false,
+      ops,
+    });
+    assert.equal(bypassed.cached, false);
+    assert.equal(versionCalls, 5);
+
+    // 7. Missing image or failing CLI throws without writing cache
+    const failCachePath = path.join(tmpDir, "fail-cache.json");
+    assert.throws(
+      () =>
+        verifyAgentCliInDockerImage("missing:img", "claude", {
+          cachePath: failCachePath,
+          ops: {
+            inspectImageId: () => {
+              throw new Error("No such image");
+            },
+            verifyCliVersion: () => {
+              throw new Error("should not be called");
+            },
+          },
+        }),
+      /not found or unreadable/u,
+    );
+    assert.throws(
+      () =>
+        verifyAgentCliInDockerImage("sandcastle:python-codex", "claude", {
+          cachePath: failCachePath,
+          ops: {
+            inspectImageId: () => "sha256:v1",
+            verifyCliVersion: () => {
+              throw new Error("claude missing");
+            },
+          },
+        }),
+      /Agent CLI preflight failed/u,
+    );
+    assert.equal(existsSync(failCachePath), false);
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

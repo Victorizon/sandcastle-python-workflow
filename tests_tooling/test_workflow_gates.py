@@ -8,24 +8,35 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
+_TEMPLATE_CACHE: dict[str, Path] = {}
+_STATIC_IGNORE = shutil.ignore_patterns(
+    ".git",
+    ".venv",
+    "__pycache__",
+    "*.pyc",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    "node_modules",
+    "*.egg-info",
+)
 
 
-def _init_temp_git_repo(tmp_path: Path) -> Path:
-    repo = tmp_path / "repo"
-    ignore = shutil.ignore_patterns(
-        ".git",
-        ".venv",
-        "__pycache__",
-        "*.pyc",
-        ".pytest_cache",
-        ".ruff_cache",
-        "node_modules",
-        "*.egg-info",
-    )
-    shutil.copytree(ROOT, repo, ignore=ignore)
+def _ignore_repo_copy(directory: str, names: list[str]) -> set[str]:
+    ignored = _STATIC_IGNORE(directory, names)
+    if Path(directory) == ROOT / ".sandcastle":
+        ignored.update(n for n in ("logs", "worktrees", ".cache") if n in names)
+    return ignored
+
+
+def _build_template_git_repo(repo: Path) -> Path:
+    shutil.copytree(ROOT, repo, ignore=_ignore_repo_copy)
     smoke_issues = repo / ".scratch" / "workflow-smoke-test" / "issues"
     smoke_issues.mkdir(parents=True, exist_ok=True)
     (repo / ".scratch" / "workflow-smoke-test" / "spec.md").write_text(
@@ -56,6 +67,23 @@ def _init_temp_git_repo(tmp_path: Path) -> Path:
         ["git", "commit", "-m", "initial commit"], cwd=repo, check=True, capture_output=True
     )
     return repo
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _module_git_template(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    tpl = _build_template_git_repo(tmp_path_factory.mktemp("workflow_gates_tpl") / "repo")
+    _TEMPLATE_CACHE["repo"] = tpl
+    yield
+    _TEMPLATE_CACHE.clear()
+
+
+def _init_temp_git_repo(tmp_path: Path) -> Path:
+    repo = tmp_path / "repo"
+    tpl = _TEMPLATE_CACHE.get("repo")
+    if tpl is not None:
+        shutil.copytree(tpl, repo)
+        return repo
+    return _build_template_git_repo(repo)
 
 
 def _run_test_guard(

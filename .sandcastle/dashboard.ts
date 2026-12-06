@@ -30,3 +30,25 @@ export function parseCheckMetrics(output: string): {
     mutationScore: mutMatch?.[1] ? Number.parseFloat(mutMatch[1]) : null,
   };
 }
+
+export function parseVerifyReport(
+  stdout: string,
+  candidateSha: string | null,
+): { readonly verifySummary: string; readonly adversarialScanReport: string } {
+  const metrics = parseCheckMetrics(stdout);
+  const testMatch = /(\d+)\s+passed\b/u.exec(stdout);
+  const mutMatch = /Mutation score:[ \t]*([^\r\n]+)/u.exec(stdout);
+  const mutText = mutMatch?.[1]?.trim();
+  const parts = [
+    `check.py PASSED on ${candidateSha ?? "HEAD"}`,
+    testMatch?.[1] ? `${testMatch[1]} tests passed` : null,
+    metrics.coveragePercent !== null ? `coverage ${metrics.coveragePercent.toFixed(2)}%` : null,
+    mutText ? `mutation ${mutText}` : null,
+  ].filter((p): p is string => p !== null);
+
+  const marker = "=== Deterministic Adversarial Scan ===";
+  const markerIdx = stdout.indexOf(marker);
+  const adversarialScanReport =
+    markerIdx >= 0 ? stdout.slice(markerIdx).trim() : "(adversarial scan output unavailable)";
+  return { verifySummary: parts.join(" | "), adversarialScanReport };
+}

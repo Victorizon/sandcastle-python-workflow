@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import test from "node:test";
+import test, { after, before } from "node:test";
 import {
   applyPrototypeHandoff,
   classifyVariantOutcome,
@@ -21,8 +21,32 @@ function git(args: readonly string[], cwd: string): string {
   }).trim();
 }
 
+let templateRepoDir: string | null = null;
+
+before(() => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-handoff-template-"));
+  git(["init", "-b", "main"], dir);
+  git(["config", "user.email", "test@example.com"], dir);
+  git(["config", "user.name", "Test User"], dir);
+  writeFileSync(path.join(dir, "parser.py"), "def parse(x: str) -> str:\n    return x\n", "utf8");
+  git(["add", "parser.py"], dir);
+  git(["commit", "-m", "chore: baseline"], dir);
+  templateRepoDir = dir;
+});
+
+after(() => {
+  if (templateRepoDir) {
+    rmSync(templateRepoDir, { recursive: true, force: true });
+    templateRepoDir = null;
+  }
+});
+
 function initRepo(): string {
   const dir = mkdtempSync(path.join(os.tmpdir(), "sandcastle-handoff-test-"));
+  if (templateRepoDir) {
+    cpSync(templateRepoDir, dir, { recursive: true });
+    return dir;
+  }
   git(["init", "-b", "main"], dir);
   git(["config", "user.email", "test@example.com"], dir);
   git(["config", "user.name", "Test User"], dir);

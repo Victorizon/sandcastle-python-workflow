@@ -145,6 +145,8 @@ export interface VerifyPhaseResult {
   readonly passed: boolean;
   readonly tamperBlocked: boolean;
   readonly candidateSha: string | null;
+  readonly verifySummary?: string;
+  readonly adversarialScanReport?: string;
   readonly failureDetails?: string;
 }
 
@@ -169,6 +171,7 @@ export interface MergeBatchResult {
   readonly blockedIds: readonly string[];
   readonly rolledBack: boolean;
   readonly hostOnlyFailure: boolean;
+  readonly verifiedHeadSha?: string;
   readonly failureDetails?: string;
   readonly runtimeSignature?: RuntimeSignature;
 }
@@ -268,6 +271,8 @@ export interface SandcastleActivities {
     round: number;
     powEvidence: string;
     softDiffWarning: string | null;
+    verifySummary?: string;
+    adversarialScanReport?: string;
   }): Promise<ReviewPhaseResult>;
   runFixPhase(params: {
     ticket: TrackerTicketSnapshot;
@@ -285,7 +290,9 @@ export interface SandcastleActivities {
     imageName: string;
     wave: number;
   }): Promise<MergeBatchResult>;
-  runFinalGoalGate(): Promise<{ passed: boolean; summary: string }>;
+  runFinalGoalGate(params?: {
+    readonly verifiedHeadSha?: string | null;
+  }): Promise<{ passed: boolean; summary: string }>;
   recordHostFailureHandoff(params: {
     ticketIds: readonly string[];
     details: string;
@@ -426,4 +433,10 @@ export function isDiffSizeOnlyVerdict(params: {
   if (!postCheckPassed || findings.length !== 1) return false;
   if (measuredRawLines <= lineBudget && measuredWeightedLines <= lineBudget) return false;
   return DIFF_SIZE_FINDING_RE.test(findings[0]!.summary);
+}
+
+export function buildPowFindings(powRes: PowPhaseResult | null, round: number): FindingRecord[] {
+  if (!powRes?.defectFound) return [];
+  const evidence = powRes.failingEvidence?.length ? powRes.failingEvidence : [powRes.summary];
+  return evidence.map((e, i) => ({ id: `pow-${round}-${i + 1}`, summary: `[PoW] ${e}`, seenCount: 1 }));
 }

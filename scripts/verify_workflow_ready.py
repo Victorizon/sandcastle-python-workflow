@@ -13,14 +13,22 @@ import re
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+from verify_cache import (
+    CACHE_REL_PATH,
+    compute_verify_fingerprint,
+    read_cached_pass,
+    write_cached_pass,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DOCKER_IMAGE = os.environ.get("SANDCASTLE_IMAGE", "sandcastle:python-codex")
 
 
-def _exists_all(paths: list[str]) -> tuple[bool, str]:
-    missing = [p for p in paths if not (ROOT / p).exists()]
+def _exists_all(paths: list[str], root: Path = ROOT) -> tuple[bool, str]:
+    missing = [p for p in paths if not (root / p).exists()]
     if missing:
         return False, f"missing: {', '.join(missing)}"
     return True, f"all {len(paths)} required file(s) present"
@@ -60,7 +68,11 @@ def check_layer_2() -> tuple[bool, str]:
     )
 
 
-def check_layer_3() -> tuple[bool, str]:
+def check_layer_3(
+    use_cache: bool = True,
+    root: Path = ROOT,
+    cache_path: Path | None = None,
+) -> tuple[bool, str]:
     ok, msg = _exists_all(
         [
             "pyproject.toml",
@@ -82,13 +94,30 @@ def check_layer_3() -> tuple[bool, str]:
             "scripts/adr_miner.py",
             "scripts/check.py",
             "LEGACY_REFACTORING_PLAYBOOK.md",
-        ]
+        ],
+        root=root,
     )
     if not ok:
         return False, msg
+
+    no_cache_env = os.environ.get("SANDCASTLE_VERIFY_NO_CACHE", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    cache_enabled = use_cache and not no_cache_env
+    effective_cache = cache_path or (root / CACHE_REL_PATH)
+    pre_fp = compute_verify_fingerprint(root) if cache_enabled else None
+    if pre_fp is not None and read_cached_pass(effective_cache, pre_fp):
+        return (
+            True,
+            "`python scripts/check.py` (all 6 Python gates) PASSED "
+            f"(cached for verified tree {pre_fp[:12]})",
+        )
+
     proc = subprocess.run(
         [sys.executable, "scripts/check.py"],
-        cwd=ROOT,
+        cwd=root,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -98,6 +127,12 @@ def check_layer_3() -> tuple[bool, str]:
     if proc.returncode != 0:
         tail = "\n".join((proc.stdout + "\n" + proc.stderr).strip().splitlines()[-8:])
         return False, f"`python scripts/check.py` failed:\n{tail}"
+
+    if pre_fp is not None:
+        post_fp = compute_verify_fingerprint(root)
+        if post_fp == pre_fp:
+            write_cached_pass(effective_cache, pre_fp)
+
     return True, "`python scripts/check.py` (all 6 Python gates) PASSED"
 
 
@@ -288,15 +323,26 @@ def main() -> int:
         action="store_true",
         help="Emit machine-readable JSON readiness report",
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="Bypass verified-state cache and always run scripts/check.py",
+    )
     args = parser.parse_args()
 
-    checks = [
-        ("Layer 1 — Harness & Loop Guards", check_layer_1()),
-        ("Layer 2 — Domain & Standards Docs", check_layer_2()),
-        ("Layer 3 — Brake 1 (6-Gate Python Verification)", check_layer_3()),
-        ("Layer 4 — Tracker, PR Rubric & GitHub CI Templates", check_layer_4()),
-        ("Layer 5 — Sandcastle Codex Orchestrator", check_layer_5(args.offline)),
-    ]
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        f1 = pool.submit(check_layer_1)
+        f2 = pool.submit(check_layer_2)
+        f3 = pool.submit(check_layer_3, not args.no_cache)
+        f4 = pool.submit(check_layer_4)
+        f5 = pool.submit(check_layer_5, args.offline)
+        checks = [
+            ("Layer 1 — Harness & Loop Guards", f1.result()),
+            ("Layer 2 — Domain & Standards Docs", f2.result()),
+            ("Layer 3 — Brake 1 (6-Gate Python Verification)", f3.result()),
+            ("Layer 4 — Tracker, PR Rubric & GitHub CI Templates", f4.result()),
+            ("Layer 5 — Sandcastle Codex Orchestrator", f5.result()),
+        ]
 
     all_passed = all(passed for _, (passed, _) in checks)
     if args.json:

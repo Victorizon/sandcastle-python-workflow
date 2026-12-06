@@ -23,7 +23,6 @@ import {
   type GoalStateSnapshot,
   type GoalWorkflowInput,
   type HumanDecision,
-  type PowPhaseResult,
   type SandcastleActivities,
   type SlicePhase,
   type SlicePhaseEvent,
@@ -32,6 +31,7 @@ import {
   type SliceWorkflowResult,
   type StrategistProposal,
   type TrackerTicketSnapshot,
+  buildPowFindings,
   hasFindingProgress,
   mergeFindings,
 } from "./temporal-types.js";
@@ -63,6 +63,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
   let baseSha: string | null = input.initialBaseSha ?? null;
   let candidateSha: string | null = null;
   let verifiedSha: string | null = input.initialVerifiedSha ?? null;
+  let verifyReport: { summary: string; scan: string } | null = null;
   let powStatus: "pending" | "available" | "unavailable" = "pending";
   let powEvidence = "";
   let softDiffWarning: string | null = null;
@@ -103,10 +104,10 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
 
   // 1. Reconcile Git state & upfront Strategic Router check.
   const gitState = await activities.reconcileSliceGit(ticket.branch, ticket.id);
-  if (baseSha && baseSha !== gitState.baseSha) verifiedSha = null;
+  if (baseSha && baseSha !== gitState.baseSha) { verifiedSha = null; verifyReport = null; }
   baseSha = gitState.baseSha;
   candidateSha = gitState.candidateSha;
-  if (verifiedSha && verifiedSha !== candidateSha) verifiedSha = null;
+  if (verifiedSha && verifiedSha !== candidateSha) { verifiedSha = null; verifyReport = null; }
   if (!candidateSha && gitState.strategicReasons?.length) {
     const waitRes = await awaitHumanDecision(`Upfront Strategic Router flagged ${ticket.id}: ${gitState.strategicReasons.join("; ")}`);
     if (waitRes) return waitRes;
@@ -148,6 +149,9 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
         candidateSha = ver.candidateSha ?? candidateSha;
         if (ver.passed) {
           verifiedSha = candidateSha;
+          verifyReport = ver.verifySummary && ver.adversarialScanReport
+            ? { summary: ver.verifySummary, scan: ver.adversarialScanReport }
+            : null;
           verifyPassed = true;
           break;
         }
@@ -163,45 +167,36 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
         phase = "fix";
         budgetRemaining -= 1;
         const fixRes = await activities.runFixPhase({
-          ticket,
-          imageName,
-          source: "python scripts/check.py",
-          details: ver.failureDetails ?? "check.py failed",
+          ticket, imageName, source: "python scripts/check.py", details: ver.failureDetails ?? "check.py failed",
         });
-        if (fixRes.decomposed) {
-          phase = "decomposed";
-          return finish("decomposed", "Auto-split during verification Fixer.", null);
-        }
+        if (fixRes.decomposed) { phase = "decomposed"; return finish("decomposed", "Auto-split during verification Fixer.", null); }
         candidateSha = fixRes.candidateSha ?? candidateSha;
         softDiffWarning = fixRes.softDiffWarning ?? softDiffWarning;
-        verifiedSha = null;
+        verifiedSha = null; verifyReport = null;
       }
       if (!verifyPassed) continue;
     }
 
     phase = "review";
     reviewRoundsUsed += 1;
-    // Run PoW before Reviewer sequentially on the slice branch so containers never collide on
-    // the same host worktree and Reviewer receives real PoW evidence on round 1.
-    let powRes: PowPhaseResult | null = null;
-    if (powStatus === "pending") {
-      lastSummary = `Proof-of-Work Verifier (round ${reviewRoundsUsed})`;
-      powRes = await activities.runPowPhase({ ticket, imageName });
-      if (powRes.status === "unavailable") powRes = await activities.runPowPhase({ ticket, imageName });
-      powStatus = powRes.status;
-      powEvidence = powRes.evidenceText;
-    }
-    lastSummary = `Fresh Reviewer (round ${reviewRoundsUsed})`;
-    const reviewRes = await activities.runReviewPhase({
-      ticket, imageName, round: reviewRoundsUsed,
-      powEvidence: powEvidence || "(Proof-of-Work unavailable.)",
-      softDiffWarning,
-    });
-    const powFindings: FindingRecord[] = powRes?.defectFound
-      ? (powRes.failingEvidence?.length ? powRes.failingEvidence : [powRes.summary]).map((e, i) => ({
-          id: `pow-${reviewRoundsUsed}-${i + 1}`, summary: `[PoW] ${e}`, seenCount: 1,
-        }))
-      : [];
+    lastSummary = `PoW + Fresh Reviewer (round ${reviewRoundsUsed})`;
+    const runPow = async () => {
+      if (powStatus !== "pending") return null;
+      let res = await activities.runPowPhase({ ticket, imageName });
+      if (res.status === "unavailable") res = await activities.runPowPhase({ ticket, imageName });
+      return res;
+    };
+    const [powRes, reviewRes] = await Promise.all([
+      runPow(),
+      activities.runReviewPhase({
+        ticket, imageName, round: reviewRoundsUsed,
+        powEvidence: powEvidence || "(Running Proof-of-Work in parallel; see PoW verdict gate.)",
+        softDiffWarning,
+        verifySummary: verifyReport?.summary, adversarialScanReport: verifyReport?.scan,
+      }),
+    ]);
+    if (powRes) { powStatus = powRes.status; powEvidence = powRes.evidenceText; }
+    const powFindings = buildPowFindings(powRes, reviewRoundsUsed);
     if (reviewRes.approved && reviewRes.postCheckPassed && powFindings.length === 0) {
       phase = "ready_to_merge"; lastSummary = reviewRes.summary;
       return finish("ready_to_merge", reviewRes.summary, candidateSha, []);
@@ -228,7 +223,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
     if (fixRes.decomposed) { phase = "decomposed"; return finish("decomposed", "Auto-split during review Fixer.", null); }
     candidateSha = fixRes.candidateSha ?? candidateSha;
     softDiffWarning = fixRes.softDiffWarning ?? softDiffWarning;
-    verifiedSha = null; powStatus = "pending";
+    verifiedSha = null; verifyReport = null; powStatus = "pending"; powEvidence = "";
   }
 
   async function awaitHumanDecision(reason: string): Promise<SliceWorkflowResult | null> {
@@ -250,8 +245,8 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
           ticket, imageName, source: "Recovery Strategist", details: proposal.reproOrHint ?? proposal.rationale,
         });
         candidateSha = fixRes.candidateSha ?? candidateSha;
-        verifiedSha = null;
-        powStatus = "pending";
+        verifiedSha = null; verifyReport = null;
+        powStatus = "pending"; powEvidence = "";
         reviewRoundsUsed = Math.max(0, reviewRoundsUsed - 1);
         return null;
       }
@@ -293,7 +288,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
       const h = decision.prototypeHandoff;
       if (!h?.stagedCandidateSha) return awaitHumanDecision("Missing stagedCandidateSha for promote_prototype.");
       appliedHandoffKey = h.handoffKey;
-      candidateSha = h.stagedCandidateSha; verifiedSha = null; powStatus = "pending"; powEvidence = "";
+      candidateSha = h.stagedCandidateSha; verifiedSha = null; verifyReport = null; powStatus = "pending"; powEvidence = "";
       reviewRoundsUsed = 0; openFindings = []; softDiffWarning = null; budgetRemaining = Math.max(budgetRemaining, 2);
       lastSummary = `Promoted prototype ${h.sourceBranch}@${h.sourceSha.slice(0, 12)} -> ${h.stagedCandidateSha.slice(0, 12)}`;
       await notifyParentPhase("verify");
@@ -304,7 +299,7 @@ export async function sliceWorkflow(input: SliceWorkflowInput): Promise<SliceWor
       budgetRemaining = Math.max(budgetRemaining, 1);
       const fixRes = await activities.runFixPhase({ ticket, imageName, source: "Human operator hint", details: decision.hint ?? reason });
       candidateSha = fixRes.candidateSha ?? candidateSha;
-      verifiedSha = null; powStatus = "pending"; reviewRoundsUsed = Math.max(0, reviewRoundsUsed - 1);
+      verifiedSha = null; verifyReport = null; powStatus = "pending"; powEvidence = ""; reviewRoundsUsed = Math.max(0, reviewRoundsUsed - 1);
       return null;
     }
     phase = decision.action === "skip" ? "skipped" : "aborted";
@@ -348,6 +343,7 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
   setHandler(getGoalStateQuery, () => state);
 
   const terminalIgnoredIds = new Set<string>();
+  let lastVerifiedHeadSha: string | null = null;
   while (wave < maxWaves) {
     if (paused) {
       state = { ...state, outcome: "resumable_pause", summary: "Paused by operator signal." };
@@ -361,7 +357,9 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
       (t) => !["resolved", "wontfix", "split"].includes(t.status) && !terminalIgnoredIds.has(t.id),
     );
     if (remainingActive.length === 0) {
-      const finalGate = await activities.runFinalGoalGate();
+      const finalGate = await activities.runFinalGoalGate(
+        lastVerifiedHeadSha ? { verifiedHeadSha: lastVerifiedHeadSha } : undefined,
+      );
       state = {
         ...state, outcome: finalGate.passed ? "goal_complete" : "operator_stop",
         totalTickets: graph.tickets.length, resolvedIds: graph.resolvedIds,
@@ -429,6 +427,7 @@ export async function goalWorkflow(input: GoalWorkflowInput): Promise<GoalStateS
 
     if (readyToMerge.length > 0) {
       const mergeRes = await activities.mergeAndVerifyBatch({ tickets: readyToMerge, imageName: input.imageName, wave });
+      lastVerifiedHeadSha = !mergeRes.rolledBack && mergeRes.verifiedHeadSha ? mergeRes.verifiedHeadSha : null;
       if (mergeRes.hostOnlyFailure && mergeRes.blockedIds.length > 0) {
         const details = mergeRes.failureDetails ?? "Host post-merge check failed after Docker review passed.";
         await activities.recordHostFailureHandoff({

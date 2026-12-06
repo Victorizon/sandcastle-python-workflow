@@ -51,7 +51,7 @@ ENV RUFF_CACHE_DIR="/tmp/sandcastle-cache/ruff"
 ENV HYPOTHESIS_STORAGE_DIRECTORY="/tmp/sandcastle-cache/hypothesis"
 
 # Ensure both login shells (`bash -lc`) and non-login shells find /opt/venv tools (pyright uses global Node binary)
-RUN for bin in python python3 pip uv ruff pytest lint-imports vulture diff-cover crosshair; do \
+RUN for bin in python python3 pip uv ruff pytest lint-imports vulture diff-cover crosshair pre-commit; do \
       ln -sf "/opt/venv/bin/$bin" "/usr/local/bin/$bin"; \
     done \
   && echo 'export PATH="/opt/venv/bin:$PATH"' > /etc/profile.d/opt-venv.sh
