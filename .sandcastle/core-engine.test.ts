@@ -10,7 +10,9 @@ import {
   type PlannedTicket,
   type SliceRuntimeContext,
   getMaxAutoSplits,
+  parseHeadAndDirty,
   parseVerdict,
+  shouldStopAfterIteration,
 } from "./slice-container.js";
 
 function makeTempContext(): { ctx: SliceRuntimeContext; cleanup: () => void; readSpans: () => PhaseSpan[] } {
@@ -419,4 +421,64 @@ test("F6 regression: mergeAndVerifyBatch rolls back to preMergeSha when runCross
   } finally {
     cleanup();
   }
+});
+
+test("parseHeadAndDirty & shouldStopAfterIteration cover completion signal, clean commit, dirty tree, unchanged HEAD, and drift", () => {
+  assert.deepEqual(parseHeadAndDirty("abc1234\n__DIRTY__\n"), { head: "abc1234", dirty: "" });
+  assert.deepEqual(parseHeadAndDirty("abc1234\n__DIRTY__\n M src/foo.py\n"), {
+    head: "abc1234",
+    dirty: "M src/foo.py",
+  });
+
+  // 1. completionSignal present -> stop
+  assert.equal(
+    shouldStopAfterIteration({
+      completionSignal: "COMPLETE",
+      startHead: "sha1",
+      postHead: "sha1",
+      dirtyStatus: "M src/foo.py",
+      hasDrift: false,
+    }),
+    true,
+  );
+  // 2. Clean new commit (postHead !== startHead && dirtyStatus === "") -> stop
+  assert.equal(
+    shouldStopAfterIteration({
+      startHead: "sha1",
+      postHead: "sha2",
+      dirtyStatus: "",
+      hasDrift: false,
+    }),
+    true,
+  );
+  // 3. New commit but uncommitted edits remain -> continue
+  assert.equal(
+    shouldStopAfterIteration({
+      startHead: "sha1",
+      postHead: "sha2",
+      dirtyStatus: "M src/foo.py",
+      hasDrift: false,
+    }),
+    false,
+  );
+  // 4. HEAD unchanged -> continue (critical for fix phase)
+  assert.equal(
+    shouldStopAfterIteration({
+      startHead: "sha1",
+      postHead: "sha1",
+      dirtyStatus: "",
+      hasDrift: false,
+    }),
+    false,
+  );
+  // 5. Drift detected -> stop
+  assert.equal(
+    shouldStopAfterIteration({
+      startHead: "sha1",
+      postHead: "sha1",
+      dirtyStatus: "M src/foo.py",
+      hasDrift: true,
+    }),
+    true,
+  );
 });

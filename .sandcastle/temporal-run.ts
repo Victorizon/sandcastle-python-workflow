@@ -108,7 +108,7 @@ async function ensureLocalTemporalServer(address: string): Promise<ChildProcess 
     );
   });
 
-  for (let i = 0; i < 30; i++) {
+  for (let i = 0; i < 100; i++) {
     if (child.exitCode !== null) {
       throw new Error(
         `temporal server exited early (code ${child.exitCode}). Ensure \`temporal\` CLI is installed: curl -sSf https://temporal.download/cli.sh | sh`,
@@ -118,7 +118,7 @@ async function ensureLocalTemporalServer(address: string): Promise<ChildProcess 
       console.log("Local Temporal server ready (Workflows UI: http://localhost:8233/namespaces/default/workflows).");
       return child;
     }
-    await new Promise((r) => setTimeout(r, 500));
+    await new Promise((r) => setTimeout(r, 150));
   }
   child.kill();
   throw new Error(`Timed out waiting for local Temporal server on ${address}.`);

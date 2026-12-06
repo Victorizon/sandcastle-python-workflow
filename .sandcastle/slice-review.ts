@@ -108,13 +108,16 @@ export async function executeReviewPhase(params: {
     } catch {
       /* fallback to default drift budget */
     }
-    const preHead = (await reviewSandbox.exec("git rev-parse HEAD")).stdout.trim();
-    const preNumstat = await reviewSandbox.exec("git diff --numstat main..HEAD");
-    const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(preNumstat.stdout);
+    const preCombined = (
+      await reviewSandbox.exec("git rev-parse HEAD && printf '\\n__NUMSTAT__\\n' && git diff --numstat main..HEAD")
+    ).stdout;
+    const [preHeadRaw = "", preNumstatOut = ""] = preCombined.split("__NUMSTAT__");
+    const preHead = preHeadRaw.trim();
+    const { files: diffFiles, lines: rawLines, weightedLines } = parseGitNumstat(preNumstatOut);
     const scopeCtx = buildReviewScopeContext({
       ticketId: ticket.id,
       ticketMarkdown: ticketMd,
-      numstatStdout: preNumstat.stdout,
+      numstatStdout: preNumstatOut,
       measuredRawLines: rawLines,
       lineBudget,
     });
@@ -150,11 +153,13 @@ export async function executeReviewPhase(params: {
       /* non-fatal */
     }
     // Mechanically enforce read-only review on tracked files & HEAD (ignoring untracked pytest/cache artifacts)
-    const postHead = (await reviewSandbox.exec("git rev-parse HEAD")).stdout.trim();
-    const postTrackedDirty = (
-      await reviewSandbox.exec("git status --porcelain --untracked-files=no")
-    ).stdout.trim();
-    const readOnlyIntact = postHead === preHead && postTrackedDirty.length === 0;
+    const postCombined = (
+      await reviewSandbox.exec(
+        "git rev-parse HEAD && printf '\\n__DIRTY__\\n' && git status --porcelain --untracked-files=no",
+      )
+    ).stdout;
+    const [postHeadRaw = "", postDirtyRaw = ""] = postCombined.split("__DIRTY__");
+    const readOnlyIntact = postHeadRaw.trim() === preHead && postDirtyRaw.trim().length === 0;
     const verdict = parseVerdict(review.stdout);
     const scopeBySummary = new Map(
       (verdict?.scopeFindings ?? []).map((sf) => [sf.summary.trim().toLowerCase(), sf]),

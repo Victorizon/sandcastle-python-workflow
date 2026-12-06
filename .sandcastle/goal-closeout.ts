@@ -6,7 +6,7 @@
  *
  * Performs two bounded, fail-safe closeout tasks:
  *   1. Concise Decision-Comments Pass: adds short "why, not what" comments to changed code,
- *      re-runs `scripts/check.py` + `scripts/test_guard.py`, and rolls back atomically on any failure.
+ *      re-runs `ruff format --check` + `scripts/ratchet.py` + `scripts/test_guard.py`, and rolls back atomically on any failure.
  *   2. Extensive PM Delivery Report: generates a plain-English Markdown + styled offline HTML
  *      report (with 1-click Jira markup) detailing what was built, key decisions, verification
  *      proof, known limitations, and project accounting.
@@ -289,7 +289,7 @@ export async function runGoalCloseout(params: {
           sandbox: createDockerSandbox(imageName),
           name: `Goal Closeout Comments (${params.goalId})`,
           branchStrategy: { type: "head" },
-          agent: createAgent("medium", undefined, { captureSessions: false }),
+          agent: createAgent("low", undefined, { captureSessions: false }),
           promptFile: "./.sandcastle/goal-comments-prompt.md",
           promptArgs: {
             GOAL_ID: params.goalId,
@@ -305,9 +305,13 @@ export async function runGoalCloseout(params: {
           throw new Error(`Comment-only AST guard failed: ${astCheck.detail}`);
         }
         if (astCheck.changedCount === 0) {
-          console.log("  Decision-comments pass made no file changes — skipping check.py and commit.");
+          console.log("  Decision-comments pass made no file changes — skipping format/ratchet and commit.");
         } else {
-          execFileSync(pythonBin, ["scripts/check.py"], { stdio: "inherit" });
+          const fmtDirs = ["src", "tests", "tests_tooling", "scripts"].filter((d) => existsSync(d));
+          if (fmtDirs.length > 0) {
+            execFileSync(pythonBin, ["-m", "ruff", "format", "--check", ...fmtDirs], { stdio: "inherit" });
+          }
+          execFileSync(pythonBin, ["scripts/ratchet.py", "--check"], { stdio: "inherit" });
           execFileSync(pythonBin, ["scripts/test_guard.py", "--base", preCommentSha], { stdio: "inherit" });
           commitCommentChanges(params.goalId, listChangedFilesSince(preCommentSha));
           commentsApplied = true;
@@ -348,7 +352,7 @@ export async function runGoalCloseout(params: {
         sandcastle.run({
           sandbox: createDockerSandbox(imageName),
           name: `PM Delivery Report (${params.goalId})`,
-          agent: createAgent("medium", undefined, { captureSessions: false }),
+          agent: createAgent("low", undefined, { captureSessions: false }),
           promptFile: "./.sandcastle/goal-closeout-prompt.md",
           promptArgs: {
             GOAL_ID: params.goalId,

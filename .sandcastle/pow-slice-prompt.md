@@ -18,6 +18,12 @@ Your job is to **prove offline** that the implementation actually satisfies the 
 
 </existing-fixtures>
 
+<sample-fixture-shape>
+
+!`head -n 25 tests/fixtures/order_triage/allowlisted_verified_auto_approve.json 2>/dev/null || echo "(unavailable)"`
+
+</sample-fixture-shape>
+
 <branch-diff>
 
 !`git diff main..HEAD`

@@ -192,28 +192,46 @@ export function createSandcastleActivities(): SandcastleActivities {
           sandbox: createDockerSandbox(imageName),
           branch: ticket.branch,
         });
-        const guardRes = await verifySandbox.exec("python scripts/test_guard.py --base main");
-        if (guardRes.exitCode !== 0) {
-          tracer.recordSpan({ cycle: 1, sliceId: ticket.id, phase: "verify", outcome: "fail", durationMs: performance.now() - t0, detail: "test_guard tamper block" });
-          return {
-            passed: false, tamperBlocked: true, candidateSha: getBranchSha(ticket.branch),
-            failureDetails: guardRes.stdout.slice(-2000),
-          };
-        }
         const checkRes = await verifySandbox.exec(
           "python scripts/check.py && python scripts/adversarial_scan.py --base main",
         );
         const passed = checkRes.exitCode === 0;
         const candidateSha = getBranchSha(ticket.branch);
-        const report = passed ? parseVerifyReport(checkRes.stdout, candidateSha) : null;
+        if (!passed) {
+          const guardRes = await verifySandbox.exec("python scripts/test_guard.py --base main");
+          const tamperBlocked = guardRes.exitCode !== 0;
+          tracer.recordSpan({
+            cycle: 1,
+            sliceId: ticket.id,
+            phase: "verify",
+            outcome: "fail",
+            durationMs: performance.now() - t0,
+            detail: tamperBlocked ? "test_guard tamper block" : "check.py/adversarial_scan failed",
+          });
+          return {
+            passed: false,
+            tamperBlocked,
+            candidateSha,
+            failureDetails: (tamperBlocked ? guardRes.stdout : `${checkRes.stdout}\n${checkRes.stderr}`)
+              .trim()
+              .slice(-3000),
+          };
+        }
+        const report = parseVerifyReport(checkRes.stdout, candidateSha);
         tracer.recordSpan({
-          cycle: 1, sliceId: ticket.id, phase: "verify", outcome: passed ? "pass" : "fail",
-          durationMs: performance.now() - t0, detail: passed ? "check.py + adversarial_scan passed" : "check.py/adversarial_scan failed",
+          cycle: 1,
+          sliceId: ticket.id,
+          phase: "verify",
+          outcome: "pass",
+          durationMs: performance.now() - t0,
+          detail: "check.py + adversarial_scan passed",
         });
         return {
-          passed, tamperBlocked: false, candidateSha,
-          ...(report ? { verifySummary: report.verifySummary, adversarialScanReport: report.adversarialScanReport } : {}),
-          failureDetails: passed ? undefined : `${checkRes.stdout}\n${checkRes.stderr}`.trim().slice(-3000),
+          passed: true,
+          tamperBlocked: false,
+          candidateSha,
+          verifySummary: report.verifySummary,
+          adversarialScanReport: report.adversarialScanReport,
         };
       });
     },

@@ -256,6 +256,23 @@ export async function handleDriftRemediation(
   }
 }
 
+export function parseHeadAndDirty(stdout: string): { readonly head: string; readonly dirty: string } {
+  const [headPart = "", dirtyPart = ""] = stdout.split("__DIRTY__");
+  return { head: headPart.trim(), dirty: dirtyPart.trim() };
+}
+
+export function shouldStopAfterIteration(params: {
+  readonly completionSignal?: string;
+  readonly startHead: string;
+  readonly postHead: string;
+  readonly dirtyStatus: string;
+  readonly hasDrift: boolean;
+}): boolean {
+  if (params.hasDrift) return true;
+  if (params.completionSignal !== undefined) return true;
+  return Boolean(params.postHead) && params.postHead !== params.startHead && params.dirtyStatus.length === 0;
+}
+
 export async function runWatchedContainer(params: {
   readonly ticket: PlannedTicket;
   readonly cycle: number;
@@ -275,32 +292,57 @@ export async function runWatchedContainer(params: {
   });
   const watchdog = new DriftWatchdog();
   try {
-    const runResult = await sandbox.run({
-      name: params.name,
-      agent: createAgent("medium"),
-      promptFile: params.promptFile,
-      promptArgs: params.promptArgs,
-      maxIterations: MAX_IMPLEMENT_ITERATIONS,
-      signal: watchdog.signal,
-      logging: {
-        type: "file",
-        path: params.logPath,
-        onAgentStreamEvent: (ev) => {
-          watchdog.onEvent(ev);
+    const startHead = (await sandbox.exec("git rev-parse HEAD")).stdout.trim();
+    let lastCtx: { tokens: number; limit?: number } | undefined;
+    let completed = false;
+    for (let iter = 1; iter <= MAX_IMPLEMENT_ITERATIONS; iter++) {
+      const iterResult = await sandbox.run({
+        name: params.name,
+        agent: createAgent("medium"),
+        promptFile: params.promptFile,
+        promptArgs: params.promptArgs,
+        maxIterations: 1,
+        signal: watchdog.signal,
+        logging: {
+          type: "file",
+          path: params.logPath,
+          onAgentStreamEvent: (ev) => {
+            watchdog.onEvent(ev);
+          },
         },
-      },
-    });
+      });
+      lastCtx = iterResult.iterations.at(-1)?.contextWindow ?? lastCtx;
+      if (iterResult.completionSignal !== undefined) {
+        completed = true;
+        break;
+      }
+      const stateOut = await sandbox.exec(
+        "git rev-parse HEAD && printf '\\n__DIRTY__\\n' && git status --porcelain",
+      );
+      const { head, dirty } = parseHeadAndDirty(stateOut.stdout);
+      if (
+        shouldStopAfterIteration({
+          completionSignal: iterResult.completionSignal,
+          startHead,
+          postHead: head,
+          dirtyStatus: dirty,
+          hasDrift: watchdog.drift !== null,
+        })
+      ) {
+        completed = watchdog.drift === null;
+        break;
+      }
+    }
 
     const numstat = await sandbox.exec("git diff --numstat main..HEAD");
     const { files: diffFiles, lines: diffLines, weightedLines } = parseGitNumstat(numstat.stdout);
-    const lastCtx = runResult.iterations.at(-1)?.contextWindow;
 
     const postMetrics = {
       diffFiles,
       diffLines: weightedLines,
       contextTokens: lastCtx?.tokens,
       contextLimit: lastCtx?.limit,
-      completed: runResult.completionSignal !== undefined,
+      completed,
     };
     const postDrift = watchdog.checkPostRun(postMetrics);
     if (postDrift) {
